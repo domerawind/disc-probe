@@ -86,12 +86,38 @@ def mark_unseen_angles(image, pose, table, annulus):
     return Image.fromarray(rgb)
 
 
+def _apply_exposure_rgb(rgb, exposure):
+    import numpy as np
+    if not exposure:
+        return rgb
+    lin = np.power(np.clip(rgb.astype(np.float32) / 255.0, 0.0, 1.0), 2.2)
+    lin = np.clip(lin * (2.0 ** float(exposure)), 0.0, 1.0)
+    return np.rint(np.power(lin, 1.0 / 2.2) * 255.0).astype(np.uint8)
+
+
+def _preview_viewing_for_pose(base_viewing, requested_pose, pose):
+    viewing = dict(base_viewing)
+    req = requested_pose if isinstance(requested_pose, dict) else {}
+    if "mode" in req and req["mode"] in ("eye", "rig"):
+        viewing["mode"] = req["mode"]
+    if "camera" in req or "flash" in req:
+        viewing["mode"] = "rig"
+        viewing["camera"] = pose["camera"]
+        viewing["flash"] = pose["flash"]
+    elif viewing.get("mode") == "eye":
+        base_rot = float(viewing.get("disc_rotation_deg", 0.0))
+        viewing["disc_rotation_deg"] = (base_rot + float(pose.get("rotate", 0.0))) % 360.0
+    return viewing
+
+
 class Renderer:
-    def __init__(self, colour_table_path=None):
+    def __init__(self, colour_table_path=None, ladder_model=None):
         self.colour_table_path=colour_table_path
+        self.ladder_model=ladder_model
         self.designs=OrderedDict()
         self.images=OrderedDict()
         self.palettes=OrderedDict()
+        self.ladder_fields=OrderedDict()
 
     def render(self,payload):
         if not isinstance(payload,dict):
@@ -109,8 +135,10 @@ class Renderer:
         if not isinstance(payload.get('document'),dict):
             raise ValueError('invalid work document')
         document=editor_ops.validate(editor_ops.migrate(payload['document']))
-        has_colour = any('colour' in a for a in document['assignments'])
-        requested_pose = payload.get('pose')
+        has_ladder = editor_ops.has_ladder(document)
+        has_colour = any('colour' in a and not editor_ops.is_ladder_colour(a['colour']) for a in document['assignments'])
+        raw_pose = payload.get('pose')
+        requested_pose = raw_pose
         if has_colour:
             from .editor_colour import work_rig
             requested_pose = {**work_rig(document), **(requested_pose or {})} if requested_pose is None or isinstance(requested_pose,dict) else requested_pose
@@ -129,9 +157,19 @@ class Renderer:
                 table = {**table, 'fallback': fallback}
         else:
             table = simulate_a3.tables()
+        ladder_model_obj = None
+        ladder_model_key = None
+        if has_ladder and view == 'lamp':
+            first_ladder = next(
+                (a['colour'] for a in document['assignments'] if editor_ops.is_ladder_colour(a.get('colour'))),
+                None,
+            )
+            model_src = self.ladder_model if self.ladder_model is not None else (first_ladder or {}).get('model')
+            ladder_model_obj = editor_ops._load_ladder_model(model_src)
+            ladder_model_key = (ladder_model_obj.signature, bool(ladder_model_obj.is_spatial), id(ladder_model_obj))
         source = (table['source_key'], table.get('fallback', {}).get('source_key'))
         design_key = (digest, source) if has_colour else digest
-        key=json.dumps([digest,pose,size,quality,source,view,exposure],sort_keys=True,separators=(',',':'))
+        key=json.dumps([digest,pose,size,quality,source,view,exposure,ladder_model_key],sort_keys=True,separators=(',',':'))
         meta=dict(document_hash=digest,size=size,quality=quality,cache_hit=False)
         with _RENDER_LOCK:
             if key in self.images:
@@ -156,6 +194,48 @@ class Renderer:
                                          diffraction_only=fitted,**pose)
                 if fitted:
                     image = mark_unseen_angles(image, pose, table, document['annulus_mm'])
+                if has_ladder:
+                    import numpy as np
+                    from PIL import Image
+                    from . import ladder_solver
+                    preview_grid_size = min(size, 600) if quality == 'draft' else min(size, 1024)
+                    lf_key = (digest, preview_grid_size, ladder_model_key)
+                    lf = self.ladder_fields.get(lf_key)
+                    if lf is None:
+                        lf = editor_ops.compose_ladder(
+                            document,
+                            g=editor_ops.grid(preview_grid_size),
+                            ladder_model=ladder_model_obj,
+                        )
+                        if lf is not None:
+                            self.ladder_fields[lf_key] = lf
+                            while len(self.ladder_fields) > 8:
+                                self.ladder_fields.popitem(last=False)
+                    else:
+                        self.ladder_fields.move_to_end(lf_key)
+                    if lf is not None:
+                        pview = _preview_viewing_for_pose(lf['viewing'], raw_pose, pose)
+                        lrgb = ladder_solver.preview_field(
+                            lf['bands'],
+                            lf['mask'],
+                            ladder_model_obj,
+                            pview,
+                            spatial=lf.get('spatial'),
+                        )
+                        lrgb = _apply_exposure_rgb(lrgb, exposure)
+                        limg = Image.fromarray(lrgb, mode='RGB')
+                        lmask = Image.fromarray(lf['mask'].astype(np.uint8) * 255, mode='L')
+                        if limg.size != (size, size):
+                            limg = limg.resize((size, size), Image.Resampling.BILINEAR)
+                            lmask = lmask.resize((size, size), Image.Resampling.NEAREST)
+                        if pose['rotate'] and pview.get('mode') == 'rig':
+                            limg = limg.rotate(pose['rotate'], resample=Image.Resampling.BILINEAR)
+                            lmask = lmask.rotate(pose['rotate'], resample=Image.Resampling.NEAREST)
+                        base_arr = np.array(image.convert('RGB'))
+                        l_arr = np.array(limg)
+                        m_arr = np.array(lmask) >= 128
+                        base_arr[m_arr] = l_arr[m_arr]
+                        image = Image.fromarray(base_arr, mode='RGB')
             data=png_bytes(image)
             self.images[key]=data
             while len(self.images)>12 or sum(map(len,self.images.values()))>32*1024*1024:

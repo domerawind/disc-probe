@@ -17,6 +17,130 @@ from . import editor_pattern
 from . import editor_tone
 COVERAGE=np.array([[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]])
 
+LADDER_METHODS = ("ladder", "spatial-ladder")
+
+
+def is_ladder_colour(c) -> bool:
+    """True when a colour assignment uses the DCS-derived spatial-ladder method."""
+    return isinstance(c, dict) and c.get("method") in LADDER_METHODS
+
+
+def has_ladder(d: dict) -> bool:
+    """True when a work document contains any spatial-ladder colour assignment."""
+    return any(is_ladder_colour(a.get("colour")) for a in d.get("assignments", ()))
+
+
+def _default_rig_pose(d: dict) -> dict:
+    pose = d.get("pose")
+    if isinstance(pose, dict) and "camera" in pose and "flash" in pose:
+        return {
+            "mode": "rig",
+            "camera": tuple(float(v) for v in pose["camera"]),
+            "flash": tuple(float(v) for v in pose["flash"]),
+        }
+    try:
+        from .editor_colour import work_rig
+        rig = work_rig(d)
+        return {
+            "mode": "rig",
+            "camera": tuple(float(v) for v in rig["camera"]),
+            "flash": tuple(float(v) for v in rig["flash"]),
+        }
+    except Exception:
+        return {
+            "mode": "rig",
+            "camera": (0.0, 41.0, 330.0),
+            "flash": (-43.66, 21.21, 330.0),
+        }
+
+
+def ladder_viewing(d: dict, c: dict | None = None) -> dict:
+    """Resolve the viewing dictionary expected by ladder_model.viewing_poses()."""
+    v = None if c is None else c.get("viewing")
+    if v is None:
+        pose = d.get("pose")
+        if isinstance(pose, dict) and "camera" in pose and "flash" in pose:
+            return _default_rig_pose(d)
+        return {"mode": "eye", "disc_rotation_deg": 0.0, "observer_azimuth_deg": 90.0}
+    if isinstance(v, str):
+        if v == "rig":
+            return _default_rig_pose(d)
+        if v == "eye":
+            return {"mode": "eye", "disc_rotation_deg": 0.0, "observer_azimuth_deg": 90.0}
+        raise ValueError("ladder viewing must be 'eye', 'rig', or a viewing dict")
+    if not isinstance(v, dict):
+        raise ValueError("ladder viewing must be 'eye', 'rig', or a viewing dict")
+    out = dict(v)
+    mode = out.get("mode")
+    if mode is None:
+        mode = "rig" if ("camera" in out or "flash" in out) else "eye"
+        out["mode"] = mode
+    if mode == "rig":
+        rig = _default_rig_pose(d)
+        out["camera"] = tuple(float(x) for x in out.get("camera", rig["camera"]))
+        out["flash"] = tuple(float(x) for x in out.get("flash", rig["flash"]))
+    elif mode == "eye":
+        out["disc_rotation_deg"] = float(out.get("disc_rotation_deg", 0.0))
+        out["observer_azimuth_deg"] = float(out.get("observer_azimuth_deg", 90.0))
+        if "height_mm" in out:
+            out["height_mm"] = float(out["height_mm"])
+        if "offset_mm" in out:
+            out["offset_mm"] = float(out["offset_mm"])
+    else:
+        raise ValueError("ladder viewing mode must be 'eye' or 'rig'")
+    return out
+
+
+def _validate_ladder_colour(d: dict, c: dict, ids: list[str]) -> None:
+    dither = c.get("dither")
+    if dither is not None and dither not in ("none", "ordered", "nearest"):
+        raise ValueError("ladder colour dither must be none, ordered, or nearest")
+    stability = c.get("stability", 0.5)
+    if type(stability) not in (int, float) or not math.isfinite(stability) or stability < 0:
+        raise ValueError("ladder stability must be a finite non-negative number")
+    field_size = c.get("field_size", 600)
+    if type(field_size) is not int or not 64 <= field_size <= 2400:
+        raise ValueError("ladder field_size must be an integer between 64 and 2400")
+    spatial = c.get("spatial")
+    if spatial is not None and type(spatial) is not bool:
+        raise ValueError("ladder spatial must be a boolean")
+    model = c.get("model")
+    if model is not None and (not isinstance(model, str) or not model.strip()):
+        raise ValueError("ladder model must be a non-empty path string")
+    candidates = c.get("materials")
+    if candidates is not None:
+        if (not isinstance(candidates, list) or any(k not in ids for k in candidates)
+                or len(candidates) != len(set(candidates))):
+            raise ValueError("ladder colour materials must be distinct known material IDs")
+    viewing = ladder_viewing(d, c)
+    if viewing["mode"] == "rig":
+        for key in ("camera", "flash"):
+            pt = viewing[key]
+            if (len(pt) != 3 or any(type(n) not in (int, float) or not math.isfinite(n) or abs(n) > 100000 for n in pt)
+                    or pt[2] <= 0):
+                raise ValueError("ladder rig camera and flash must have finite coordinates and positive height")
+    else:
+        for key in ("disc_rotation_deg", "observer_azimuth_deg"):
+            val = viewing[key]
+            if type(val) not in (int, float) or not math.isfinite(val):
+                raise ValueError(f"ladder viewing {key} must be finite")
+        if "height_mm" in viewing and (not math.isfinite(viewing["height_mm"]) or viewing["height_mm"] <= 0):
+            raise ValueError("ladder viewing height_mm must be positive")
+        if "offset_mm" in viewing and (not math.isfinite(viewing["offset_mm"]) or viewing["offset_mm"] < 0):
+            raise ValueError("ladder viewing offset_mm must be non-negative")
+
+
+def _load_ladder_model(ladder_model):
+    from . import ladder_model as lm
+    if isinstance(ladder_model, lm.LadderModel):
+        return ladder_model
+    if isinstance(ladder_model, (str, Path)):
+        p = Path(ladder_model)
+        if p.suffix.lower() == ".json":
+            return lm.load_dcs_json(p)
+        return lm.load_npz(p)
+    raise ValueError("spatial ladder colour requires a LadderModel instance or path (.npz / .json)")
+
 
 def q(v):
     return np.floor(np.asarray(v) * 1e6 + .5) / 1e6
@@ -172,19 +296,27 @@ def validate(d):
             if e["kind"] not in ("flow","ox","merge","sync") or any(type(e.get(k,55)) not in (int,float) or not math.isfinite(e.get(k,55)) or not 0<=e.get(k,55)<=150 for k in ("y1","y2")):
                 raise ValueError("invalid effect")
         if 'colour' in a:
-            from .editor_colour import work_rig
             if d.get('media', 'dvd') != 'dvd' or a.get('layer') not in pictures:
                 raise ValueError('colour fill requires a DVD picture layer')
             c = a['colour']
-            if not isinstance(c, dict) or c.get('dither') not in ('ordered', 'nearest'):
-                raise ValueError('colour fill needs ordered or nearest dithering')
-            if c.get('mapping', 'perceptual') not in ('perceptual', 'vivid'):
-                raise ValueError('colour mapping must be perceptual or vivid')
-            candidates = c.get('materials')
-            if (not isinstance(candidates, list) or not candidates or any(k not in ids for k in candidates)
-                    or len(candidates) != len(set(candidates))):
-                raise ValueError('colour fill needs distinct known material IDs')
-            work_rig(d)
+            if not isinstance(c, dict):
+                raise ValueError('colour fill must be an object')
+            method = c.get('method', 'fitted')
+            if method in LADDER_METHODS:
+                _validate_ladder_colour(d, c, ids)
+            elif method == 'fitted':
+                from .editor_colour import work_rig
+                if c.get('dither') not in ('ordered', 'nearest'):
+                    raise ValueError('colour fill needs ordered or nearest dithering')
+                if c.get('mapping', 'perceptual') not in ('perceptual', 'vivid'):
+                    raise ValueError('colour mapping must be perceptual or vivid')
+                candidates = c.get('materials')
+                if (not isinstance(candidates, list) or not candidates or any(k not in ids for k in candidates)
+                        or len(candidates) != len(set(candidates))):
+                    raise ValueError('colour fill needs distinct known material IDs')
+                work_rig(d)
+            else:
+                raise ValueError('colour method must be fitted, ladder, or spatial-ladder')
     return d
 
 
@@ -269,7 +401,10 @@ def _compose(d, g, out, colour_table, native):
     masks={s["id"]:np.frombuffer(base64.b64decode(s["bits"]),np.uint8).reshape(d["maskGrid"]["height"],-1) for s in d["selections"]}
     raster={l["id"]:np.frombuffer(base64.b64decode(l["raster"]["rgba"]),np.uint8).reshape(l["raster"]["height"],l["raster"]["width"],4) for l in d["layers"] if l.get("raster")}
     colour = {}
-    coloured = [l for l in d['layers'] if l['visible'] and layer_fills[l['id']] and 'colour' in layer_fills[l['id']][0]]
+    ladder_ids = {l['id'] for l in d['layers'] if l['visible'] and layer_fills[l['id']]
+                  and is_ladder_colour(layer_fills[l['id']][0].get('colour'))}
+    coloured = [l for l in d['layers'] if l['visible'] and layer_fills[l['id']]
+                and 'colour' in layer_fills[l['id']][0] and l['id'] not in ladder_ids]
     if coloured:
         from . import editor_colour, simulate, simulate_a3
         pose = editor_colour.work_rig(d)
@@ -297,7 +432,7 @@ def _compose(d, g, out, colour_table, native):
     material_colours = [(k, m["rgb"]) for k, m in enumerate(d["materials"])
                         if "rgb" in m and m.get("template_name")]
     for l in d["layers"]:
-        if l.get("raster") and l['id'] not in colour:
+        if l.get("raster") and l['id'] not in colour and l['id'] not in ladder_ids:
             ident = l["id"]
             tones[ident] = editor_tone.tone(l.get("tone"))
             tone_tables[ident] = np.asarray(editor_tone.table(tones[ident]), np.uint8)
@@ -326,7 +461,7 @@ def _compose(d, g, out, colour_table, native):
         r=q(np.hypot(x,y));writable=(r>=d['annulus_mm'][0])&(r<d['annulus_mm'][1])
         dt = None
         for l in d["layers"]:
-            if not l["visible"]:continue
+            if not l["visible"] or l["id"] in ladder_ids:continue
             r=l.get("raster");s=l.get("shape")
             if not r and not s:continue
             a=math.radians(l["rot"]);dx,dy=x-l["x"],y-l["y"]
@@ -388,11 +523,151 @@ def _compose(d, g, out, colour_table, native):
     return out
 
 
-def compose_file(source, target, *, table_path=None):
+def _rasterize_layer_rgba(l: dict, g: dict, raster_arr: np.ndarray | None, native_layer=None) -> np.ndarray:
+    """Sample a single raster layer onto grid g as uint8 RGBA (H, W, 4) with layer opacity applied."""
+    w, h = g["width"], g["height"]
+    out = np.zeros((h, w, 4), dtype=np.uint8)
+    r = l.get("raster")
+    if not r:
+        return out
+    x = q(g["left_mm"] + (np.arange(w) + 0.5) * g["cell_mm"])
+    a = math.radians(l["rot"])
+    ca, sa = math.cos(a), math.sin(a)
+    layer_h = l.get("height", l["width"] * l.get("h", 1) / l.get("w", 1))
+    opacity = float(l["opacity"])
+    for j in range(h):
+        y = float(q(g["top_mm"] + (j + 0.5) * g["cell_mm"]))
+        dx, dy = x - l["x"], y - l["y"]
+        u = q((dx * ca + dy * sa) / l["width"])
+        v = q((-dx * sa + dy * ca) / layer_h)
+        sx = np.floor((u + 0.5) * r["width"]).astype(int)
+        sy = np.floor((v + 0.5) * r["height"]).astype(int)
+        inside = (sx >= 0) & (sy >= 0) & (sx < r["width"]) & (sy < r["height"])
+        if not inside.any():
+            continue
+        if native_layer is None:
+            cy = np.clip(sy, 0, r["height"] - 1)
+            cx = np.clip(sx, 0, r["width"] - 1)
+            px = raster_arr[cy, cx]
+        else:
+            px = native_layer.row(
+                np.floor((u + 0.5) * native_layer.side).astype(int),
+                np.floor((v + 0.5) * native_layer.side).astype(int),
+            )
+        row_px = np.zeros((w, 4), dtype=np.uint8)
+        row_px[inside] = px[inside]
+        if opacity < 1.0:
+            row_px[:, 3] = np.rint(row_px[:, 3].astype(np.float32) * opacity).astype(np.uint8)
+        out[j] = row_px
+    return out
+
+
+def _layer_occluder_mask(l: dict, g: dict, raster_arr: np.ndarray | None, native_layer=None) -> np.ndarray:
+    """Boolean mask on grid g where a visible non-ladder layer above a ladder layer covers it."""
+    w, h = g["width"], g["height"]
+    r = l.get("raster")
+    s = l.get("shape")
+    if not r and not s:
+        return np.zeros((h, w), dtype=bool)
+    if r:
+        rgba = _rasterize_layer_rgba(l, g, raster_arr, native_layer)
+        return rgba[:, :, 3] >= 128
+    x = q(g["left_mm"] + (np.arange(w) + 0.5) * g["cell_mm"])[None, :]
+    y = q(g["top_mm"] + (np.arange(h) + 0.5) * g["cell_mm"])[:, None]
+    a = math.radians(l["rot"])
+    dx, dy = x - l["x"], y - l["y"]
+    u = q((dx * math.cos(a) + dy * math.sin(a)) / l["width"])
+    v = q((-dx * math.sin(a) + dy * math.cos(a)) / l.get("height", l["width"] * l.get("h", 1) / l.get("w", 1)))
+    return shape_hit(s, u, v) & (float(l["opacity"]) >= 0.5)
+
+
+def compose_ladder(data, g=None, *, ladder_model=None, scratch=None):
+    """Solve all visible spatial-ladder colour layers in a work document into a continuous band field.
+
+    Returns None when the document has no visible spatial-ladder colour layers; otherwise returns a
+    dict ``{"bands": float32(H,W,3), "mask": bool(H,W), "viewing": dict, "spatial": bool|None,
+    "meta": dict}`` ready for ``ladder_solver.save_field()``, ``editor_preview.Renderer``, or
+    ``imagedisc.write_iso(..., ladder_field=...)``.
+    """
+    d = validate(migrate(data))
+    layer_fills = {l["id"]: [] for l in d["layers"]}
+    for a in d["assignments"]:
+        if "layer" in a:
+            fills = layer_fills[a["layer"]]
+            if "colour" in a:
+                fills.clear()
+            fills.append(a)
+    ladder_layers = [
+        l for l in d["layers"]
+        if l["visible"] and layer_fills[l["id"]] and is_ladder_colour(layer_fills[l["id"]][0].get("colour"))
+    ]
+    if not ladder_layers:
+        return None
+    first_c = layer_fills[ladder_layers[0]["id"]][0]["colour"]
+    model_source = ladder_model if ladder_model is not None else first_c.get("model")
+    model = _load_ladder_model(model_source)
+    from . import ladder_solver
+    if g is None:
+        g = grid(int(first_c.get("field_size", 600)))
+    w, h = g["width"], g["height"]
+    bands = np.zeros((h, w, 3), dtype=np.float32)
+    mask = np.zeros((h, w), dtype=bool)
+    raster = {
+        l["id"]: np.frombuffer(base64.b64decode(l["raster"]["rgba"]), np.uint8).reshape(
+            l["raster"]["height"], l["raster"]["width"], 4
+        )
+        for l in d["layers"] if l.get("raster")
+    }
+    viewing = ladder_viewing(d, first_c)
+    spatial = first_c.get("spatial")
+    stability = float(first_c.get("stability", 0.5))
+    ladder_id_set = {l["id"] for l in ladder_layers}
+    with _native_layers(d, scratch) as native:
+        for l in d["layers"]:
+            if not l["visible"]:
+                continue
+            lid = l["id"]
+            if lid in ladder_id_set:
+                c = layer_fills[lid][0]["colour"]
+                layer_viewing = ladder_viewing(d, c)
+                layer_spatial = c.get("spatial")
+                layer_stability = float(c.get("stability", 0.5))
+                layer_rgba = _rasterize_layer_rgba(l, g, raster.get(lid), native.get(lid))
+                b, m = ladder_solver.solve_field(
+                    layer_rgba,
+                    model,
+                    layer_viewing,
+                    annulus_mm=(float(d["annulus_mm"][0]), float(d["annulus_mm"][1])),
+                    stability=layer_stability,
+                    spatial=layer_spatial,
+                )
+                m_bool = np.asarray(m, dtype=bool)
+                bands[m_bool] = b[m_bool]
+                mask[m_bool] = True
+                viewing = layer_viewing
+                spatial = layer_spatial
+                stability = layer_stability
+            elif mask.any():
+                occ = _layer_occluder_mask(l, g, raster.get(lid), native.get(lid))
+                mask[occ] = False
+    meta = {
+        "method": first_c.get("method", "spatial-ladder"),
+        "viewing": viewing,
+        "spatial": spatial,
+        "stability": stability,
+        "annulus_mm": [float(d["annulus_mm"][0]), float(d["annulus_mm"][1])],
+        "field_size": int(w),
+        "model_signature": model.signature,
+        "model_is_spatial": bool(model.is_spatial),
+    }
+    return {"bands": bands, "mask": mask, "viewing": viewing, "spatial": spatial, "meta": meta}
+
+
+def compose_file(source, target, *, table_path=None, ladder_model=None):
     d=validate(migrate(json.loads(Path(source).read_text(encoding="utf-8-sig"))))
     if d["cell"] not in (.02,.01,.005):raise ValueError("choose 20, 10 or 5 um cells")
     table = None
-    if table_path and any('colour' in a for a in d['assignments']):
+    if table_path and any('colour' in a and not is_ladder_colour(a['colour']) for a in d['assignments']):
         from .editor_colour import active_table
         table = active_table(d, table_path)
     n=round(120/d["cell"]);target=Path(target);target.parent.mkdir(parents=True,exist_ok=True)
@@ -400,6 +675,14 @@ def compose_file(source, target, *, table_path=None):
         out=np.lib.format.open_memmap(target,mode="w+",dtype=np.uint8,shape=(n,n))
         _compose(d, None, out, table, native)
         out.flush()
+    manifest_data = dict(textures=[m["spec"] for m in d["materials"]], document_version=2)
+    if has_ladder(d):
+        field = compose_ladder(d, ladder_model=ladder_model, scratch=target.parent)
+        if field is not None:
+            from . import ladder_solver
+            ladder_path = target.with_suffix(".ladder.npz")
+            ladder_solver.save_field(ladder_path, field["bands"], field["mask"], field["meta"])
+            manifest_data["ladder_file"] = ladder_path.name
     manifest=target.with_suffix(".textures.json")
-    manifest.write_text(json.dumps(dict(textures=[m["spec"] for m in d["materials"]],document_version=2),indent=2),encoding="utf8")
+    manifest.write_text(json.dumps(manifest_data,indent=2),encoding="utf8")
     return d

@@ -359,11 +359,68 @@ def _job_init(job: dict) -> None:
 SHARED_DESIGN_BYTES = 64 << 20     # above this the workers read the design from one file, not a copy each
 
 
+def _resolve_ladder(ladder_field, ladder_model):
+    """Load and normalize (ladder_field, ladder_model) inputs for write_iso / verify_iso."""
+    if ladder_field is None:
+        return None, None
+    from pathlib import Path
+    from . import ladder_model as lm, ladder_solver
+    if isinstance(ladder_field, (str, os.PathLike)):
+        bands, mask, meta = ladder_solver.load_field(ladder_field)
+        lf = {
+            "bands": np.asarray(bands, dtype=np.float32),
+            "mask": np.asarray(mask, dtype=bool),
+            "viewing": meta.get("viewing", {"mode": "eye"}),
+            "spatial": meta.get("spatial"),
+            "meta": meta,
+        }
+    elif isinstance(ladder_field, dict) and "bands" in ladder_field and "mask" in ladder_field:
+        meta = dict(ladder_field.get("meta") or {})
+        lf = {
+            "bands": np.asarray(ladder_field["bands"], dtype=np.float32),
+            "mask": np.asarray(ladder_field["mask"], dtype=bool),
+            "viewing": ladder_field.get("viewing", meta.get("viewing", {"mode": "eye"})),
+            "spatial": ladder_field.get("spatial", meta.get("spatial")),
+            "meta": meta,
+        }
+    else:
+        raise ValueError("ladder_field must be a .ladder.npz path or a dict with 'bands' and 'mask'")
+    if isinstance(ladder_model, lm.LadderModel):
+        model = ladder_model
+    elif isinstance(ladder_model, (str, os.PathLike)):
+        p = Path(ladder_model)
+        model = lm.load_dcs_json(p) if p.suffix.lower() == ".json" else lm.load_npz(p)
+    else:
+        raise ValueError("ladder_field requires ladder_model (LadderModel instance or path)")
+    return lf, model
+
+
+def _overlay_ladder(q: np.ndarray, lf: dict, model, u: float, v: float, bit_mm: float,
+                    lba0: int, count: int, correction) -> np.ndarray:
+    from . import ladder_writer
+    return ladder_writer.sector_q_ladder(
+        lf["bands"],
+        lf["mask"],
+        model,
+        lf["viewing"],
+        u,
+        v,
+        bit_mm,
+        lba0,
+        count,
+        correction=correction,
+        fallback_q=q,
+        spatial=lf.get("spatial"),
+    )
+
+
 def _job_chunk(span):
     """The recorded bytes of sectors a .. a+n as written to the file: the design (or random data below
     lead_lba, seeded by the chunk start), scrambled as the drive will scramble it."""
     a, n = span
     j = _JOB
+    lf = j.get("ladder_field")
+    lmodel = j.get("ladder_model")
     if 'picture_lba' in j:
         # Reserved sectors are initialized to zero, never sent through the pattern
         # encoder. The planned filesystem is copied only after workers finish.
@@ -372,9 +429,13 @@ def _job_chunk(span):
             lo, hi = max(a, low), min(a+n, high)
             if lo < hi:
                 q = _sector_q(j['design'], j['texs'], j['u'], j['v'], j['bit_mm'], lo, hi-lo, j['correction'], j['media'])
+                if lf is not None:
+                    q = _overlay_ladder(q, lf, lmodel, j['u'], j['v'], j['bit_mm'], lo, hi-lo, j['correction'])
                 data[lo-a:hi-a] = q ^ _scramble_masks(j['media'], np.arange(lo, hi))
         return a, n, data.tobytes()
     q = _sector_q(j["design"], j["texs"], j["u"], j["v"], j["bit_mm"], a, n, j["correction"], j["media"])
+    if lf is not None:
+        q = _overlay_ladder(q, lf, lmodel, j["u"], j["v"], j["bit_mm"], a, n, j["correction"])
     if a < j["lead_lba"]:
         k = min(n, j["lead_lba"] - a)
         q[:k] = np.random.default_rng(a).integers(0, 256, (k, dvd.SECTOR_BYTES), dtype=np.uint8)
@@ -435,7 +496,8 @@ def _write_chunks(path: str, job: dict, spans, first_lba: int):
 def write_iso(path: str, design: np.ndarray, u: float, v: float, bit_nm: float, total_sectors: int,
               dark: str = "A5", light: str = "B9", log=print, meta: dict | None = None, correction=None,
               textures=None, first_lba: int = 0, lead_lba: int = 0, media: str = "dvd",
-              disc_id=False, disc_id_code=None, file_layout=None) -> str:
+              disc_id=False, disc_id_code=None, file_layout=None,
+              ladder_field=None, ladder_model=None) -> str:
     """With first_lba, the file holds only sectors first_lba.. for appending to a disc already written up to
     there; it then has no file system of its own. Sectors below lead_lba hold random data instead of the design:
     a GU70N in a USB case failed to write a picture from the first sector on, yet wrote textures after random data."""
@@ -466,8 +528,14 @@ def write_iso(path: str, design: np.ndarray, u: float, v: float, bit_nm: float, 
         discid.encode_copy(identity, 0)
         discid.notice()
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    lf, lmodel = _resolve_ladder(ladder_field, ladder_model)
+    if lf is not None and media != "dvd":
+        raise ValueError("spatial ladder colour is supported only on DVD media")
     job = {"design": design, "texs": texs, "u": u, "v": v, "bit_mm": bit_nm * 1e-6, "correction": correction,
            "media": media, "lead_lba": lead_lba}
+    if lf is not None:
+        job["ladder_field"] = lf
+        job["ladder_model"] = lmodel
     if file_layout is not None:
         job['picture_lba'] = file_layout.picture_lba
     # Bound coordinate/label arrays to the old number of sample points per
@@ -500,6 +568,14 @@ def write_iso(path: str, design: np.ndarray, u: float, v: float, bit_nm: float, 
                                    uses='image file length; burn checks this blank writable capacity separately')
     if identity is not None:
         spec["disc_identity_layout"] = discid.layout(total_sectors, media)
+    if lf is not None:
+        spec["spatial_ladder"] = {
+            "viewing": lf["viewing"],
+            "spatial": lf.get("spatial"),
+            "field_shape": list(lf["mask"].shape),
+            "model_signature": lmodel.signature,
+            "model_is_spatial": bool(lmodel.is_spatial),
+        }
     if design.dtype == bool:
         spec.update(dark=dark, light=light)
     spec_path = os.path.splitext(path)[0] + ".image.json"
@@ -510,12 +586,16 @@ def write_iso(path: str, design: np.ndarray, u: float, v: float, bit_nm: float, 
 
 def verify_iso(path: str, design: np.ndarray, u: float, v: float, bit_nm: float, total_sectors: int,
                dark: str = "A5", light: str = "B9", samples: int = 300, seed: int = 3, correction=None,
-               textures=None, first_lba: int = 0, lead_lba: int = 0, media: str = "dvd", file_layout=None) -> list[str]:
+               textures=None, first_lba: int = 0, lead_lba: int = 0, media: str = "dvd", file_layout=None,
+               ladder_field=None, ladder_model=None) -> list[str]:
     """Descramble random sectors and compare every byte with a recomputation from the design (past lead_lba)."""
     problems = []
     if os.path.getsize(path) != (total_sectors - first_lba) * dvd.SECTOR_BYTES:
         return ["size mismatch"]
     texs = _textures(design, dark, light, textures)
+    lf, lmodel = _resolve_ladder(ladder_field, ladder_model)
+    if lf is not None and media != "dvd":
+        raise ValueError("spatial ladder colour is supported only on DVD media")
     from . import discid
     reserved = set(discid.sectors_for(total_sectors)) if not first_lba and discid.read_image(path) else set()
     rng = np.random.default_rng(seed)
@@ -527,7 +607,10 @@ def verify_iso(path: str, design: np.ndarray, u: float, v: float, bit_nm: float,
                 continue
             f.seek((int(lba) - first_lba) * dvd.SECTOR_BYTES)
             rec = np.frombuffer(f.read(dvd.SECTOR_BYTES), dtype=np.uint8) ^ _scramble_masks(media, np.array([int(lba)]))[0]
-            want = _sector_q(design, texs, u, v, bit_nm * 1e-6, int(lba), 1, correction, media)[0]
+            want_q = _sector_q(design, texs, u, v, bit_nm * 1e-6, int(lba), 1, correction, media)
+            if lf is not None:
+                want_q = _overlay_ladder(want_q, lf, lmodel, u, v, bit_nm * 1e-6, int(lba), 1, correction)
+            want = want_q[0]
             if not np.array_equal(rec, want):
                 problems.append(f"LBA {lba} differs from the design")
     if file_layout is not None:

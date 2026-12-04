@@ -1,36 +1,99 @@
-# Spatial Band-Ladder Integration Guide (Stages 1–3)
+# Spatial-Ladder Colour Integration for DiscProbe
 
-This branch (`feat/spatial-ladder-colour`) adds the position-adaptive band-ladder colour engine as self-contained modules so existing `fitted` (58-material DP) and 20/10/5 µm `design.npy` sector hashes stay byte-identical.
+This document summarizes the three-stage integration of the DiscColorStudio (v0.9.3) spatial-ladder colour architecture into `disc-probe` on branch `feat/spatial-ladder-colour`.
 
-## Completed Modules
+## Architecture Summary
 
-- `discprobe/ladder_model.py`: 30/89 logarithmic carrier model, 67-track anti-clustered cycle, 490/580 nm soft waveband split, `rig`/`eye` 7-view pose sampling, affine CIE XYZ interpolation, D65 display mapping, `.npz` and DiscColorStudio JSON loaders.
-- `discprobe/ladder_solver.py`: Vectorized CIE Lab Jacobian + `[0, 1]^3` box-constrained Gauss-Seidel QP solver, `Y^0.85` tone mapping, smoothstep shadow toe, tiled `solve_field`, instant `preview_field`, compact `uint16` `.ladder.npz` I/O.
-- `discprobe/ladder_writer.py`: Exact DVD spiral-turn evaluator (`turn = floor((s - u) / v)`), $R_2$ quasi-random low-discrepancy halftoning, sync-frame-aligned 91-byte carrier assembler (`resolve_sector` with 2-byte `0xA5` post-header and transition guards), standalone `write_ladder_iso` & `verify_ladder_iso`.
-- `tools/build_ladder_model.py`: Convert DiscColorStudio `spatial-ladder-model.json` to `discprobe/colour_print/spatial_ladder.npz` and run `discprobe.efmplus` DSV / `0x92` audit.
+| Stage | Modules | Responsibility |
+| --- | --- | --- |
+| **Stage 1** | `discprobe/ladder_model.py`, `discprobe/ladder_solver.py`, `tools/build_ladder_model.py` | 4-angle spatial bilinear calibration model (`(4, 30, 89, 3)` linear RGB), CIE76 Lab band-mix NNLS solver with `(band0, band1, band2)` continuous spatial blending, `.ladder.npz` persistence, and fast preview synthesis. |
+| **Stage 2** | `discprobe/ladder_writer.py` | Sector-level 16-slice interleaved carrier emitter (`128` bytes/slice, `2048` bytes/sector) with `0xA5` 2-byte boundary guards (including the post-12-byte-header guard on slice 0), 89-carrier lookup table, and `fallback_q` blending for non-ladder pixels. |
+| **Stage 3** | `discprobe/editor_ops.py`, `discprobe/editor_preview.py`, `discprobe/imagedisc.py`, `discprobe/ladder_cli.py` | End-to-end work-document validation/composition (`method: "spatial-ladder"`), lamp preview compositing, DVD ISO generation/verification (`ladder_field` + `ladder_model`), and standalone CLI. |
 
-## Minimal Hooks to Wire Existing Files (Stage 3)
+## Work Document Schema Extension (100% Backward Compatible)
 
-### 1. `discprobe/imagedisc.py`
-In `write_iso(..., ladder_field=None)` and `verify_iso(..., ladder_field=None)`:
-- Pass `ladder_field` (`(bands, mask, model, viewing, spatial)`) into `job["ladder"]`.
-- Inside `_job_chunk(span)` when `j.get("ladder")` is set:
-  ```python
-  fb = _sector_q(j["design"], j["texs"], j["u"], j["v"], j["bit_mm"], lo, hi - lo, j["correction"], j["media"])
-  q = ladder_writer.sector_q_ladder(
-      *j["ladder"], j["u"], j["v"], j["bit_mm"], lo, hi - lo,
-      correction=j["correction"], fallback_q=fb,
-  )
-  ```
-- When `ladder_field is None`, the existing `_sector_q` path is untouched (0 regression on frozen 20 µm baseline hashes).
+Existing `method: "fitted"` (or omitted `method`) assignments remain completely unchanged. A DVD picture layer can opt into spatial-ladder colour via:
 
-### 2. `discprobe/editor_ops.py`
-- In `validate(d)`: allow optional `c.get("method", "fitted") in ("fitted", "ladder", "spatial-ladder")` and optional `c.get("viewing")` dict.
-- In `compose_file(source, target, ...)`: if any visible colour assignment uses `ladder` or `spatial-ladder`, call `ladder_solver.solve_field(...)` and save `target.with_suffix(".ladder.npz")` beside `design.npy` and `.textures.json`.
+```json
+{
+  "layer": 1,
+  "colour": {
+    "method": "spatial-ladder",
+    "viewing": "eye",
+    "stability": 0.5,
+    "field_size": 600,
+    "spatial": true,
+    "model": "path/to/ladder_model.npz"
+  }
+}
+```
 
-### 3. `discprobe/editor_preview.py`
-- When `has_ladder` is True, render lamp preview directly with `ladder_solver.preview_field(bands, mask, model, viewing)` (instant preview without 20 µm aliasing or unseen-angle hatching).
+Supported `viewing` values:
+- `"eye"` or `{"mode": "eye", "disc_rotation_deg": 0.0, "observer_azimuth_deg": 90.0}`
+- `"rig"` or `{"mode": "rig", "camera": [0, 41, 330], "flash": [-43.66, 21.21, 330]}`
 
-### 4. `discprobe/__main__.py`
-- `colour-design`: add `--method fitted|ladder|spatial-ladder` (default `fitted`) and `--stability` (default `0.5`).
-- `image`: auto-detect `Path(design_npy).with_suffix(".ladder.npz")` (or explicit `--ladder-field`) and pass `ladder_field=...` into `imagedisc.write_iso` / `verify_iso`.
+When `editor_ops.compose_file(work_json, design_npy, ladder_model=...)` runs:
+1. Non-ladder layers (direction arrows, text, shapes, fitted layers) are written to `design.npy` as usual.
+2. Visible spatial-ladder layers are solved into `<stem>.ladder.npz`, with any upper non-ladder layers automatically masking out the ladder pixels underneath.
+3. `<stem>.textures.json` adds `"ladder_file": "<stem>.ladder.npz"` only when a ladder layer is present.
+
+## Standalone CLI (`discprobe.ladder_cli`)
+
+```bash
+# 1. Convert a DiscColorStudio calibration JSON to compact NPZ
+python -m tools.build_ladder_model --dcs-json colour_model.json --out ladder_model.npz
+
+# 2. Compose a work document into design.npy + design.ladder.npz
+python -m discprobe.ladder_cli compose work.json out/design.npy --ladder-model ladder_model.npz
+
+# 3. Build & verify a DVD ISO from composed files
+python -m discprobe.ladder_cli image out/design.npy out/disc.iso \
+    --ladder-model ladder_model.npz --u 180000 --v 5.55 --total-sectors 2295104 --verify
+
+# 4. Or solve an RGB/RGBA picture directly into a DVD ISO
+python -m discprobe.ladder_cli picture cover.png out/disc.iso \
+    --ladder-model ladder_model.npz --u 180000 --v 5.55 --viewing eye --verify
+
+# 5. Render a preview PNG
+python -m discprobe.ladder_cli preview work.json out/preview.png --ladder-model ladder_model.npz
+```
+
+## Optional Patch for `discprobe/__main__.py`
+
+To expose `--ladder-model` and `--ladder-field` directly on the main `python -m discprobe` subcommands (`compose`, `image`, `simulate`), apply the following minimal additions in `discprobe/__main__.py`:
+
+```diff
+--- a/discprobe/__main__.py
++++ b/discprobe/__main__.py
+@@ -1,6 +1,7 @@
+ # In subcommand `compose`:
++    p_compose.add_argument("--ladder-model", default=None,
++                           help="Spatial-ladder calibration model (.npz or DCS .json)")
+ # In cmd_compose(args):
+-    editor_ops.compose_file(args.source, args.target, table_path=args.table)
++    editor_ops.compose_file(args.source, args.target, table_path=args.table,
++                            ladder_model=args.ladder_model)
+
+ # In subcommand `image`:
++    p_image.add_argument("--ladder-field", default=None,
++                         help="Solved spatial-ladder field (.ladder.npz); auto-loaded from .textures.json if omitted")
++    p_image.add_argument("--ladder-model", default=None,
++                         help="Spatial-ladder calibration model (.npz or DCS .json)")
+ # In cmd_image(args):
++    ladder_field = args.ladder_field
++    if ladder_field is None and manifest and manifest.get("ladder_file"):
++        ladder_field = str(Path(args.design).parent / manifest["ladder_file"])
+     imagedisc.write_iso(
+         ...,
++        ladder_field=ladder_field,
++        ladder_model=args.ladder_model,
+     )
+     # Pass the same ladder_field and ladder_model into imagedisc.verify_iso(...) when verifying.
+
+ # In subcommand `simulate` / editor preview server:
++    p_sim.add_argument("--ladder-model", default=None,
++                       help="Spatial-ladder calibration model (.npz or DCS .json)")
+-    renderer = editor_preview.Renderer(colour_table_path=args.table)
++    renderer = editor_preview.Renderer(colour_table_path=args.table,
++                                       ladder_model=args.ladder_model)
+```
