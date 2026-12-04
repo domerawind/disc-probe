@@ -68,6 +68,12 @@ assert.equal(R.burnDocument(photo, 'dvd').doc, photo);
 assert.equal(R.burnDocument(photo, 'dvd').mode, 'experimental');
 assert.deepEqual(R.burnDocument(photo, 'dvd', 'bw').doc.assignments, []);
 assert.equal(R.burnDocument({...photo, layers: [{...doc.layers[0], visible: false}]}, 'dvd').mode, 'bw');
+// spatial-ladder colour has no materials list: it must not throw, and it is colour content like any other
+const ladder = {...doc, assignments: [{id: 'e', layer: 1, colour: {method: 'spatial-ladder', viewing: 'eye', stability: .5, field_size: 600}}]};
+assert.deepEqual(R.experimentalContent(ladder, 'dvd', []), {colours: [], effects: 0, any: true});
+assert.equal(R.burnDocument(ladder, 'dvd').doc, ladder);
+assert.equal(R.burnDocument(ladder, 'dvd').mode, 'experimental');
+assert.deepEqual(R.burnDocument(ladder, 'dvd', 'bw').doc.assignments, []);
 
 // --- grids and sampling
 assert.deepEqual(Object.keys(R.CELLS).map(Number).sort((a, b) => a - b), [5, 10, 20]);
@@ -82,4 +88,5 @@ assert.match(page, /burn = burnDocument\(editor\.document\(\), S\.media, effects
 assert.match(page, /checkTextures\(saved\.textures_used \?\? saved\.textures, S\.media, burn\.mode\)/);
 assert.match(page, /effects: hasColourPicture\(P\) && P\.media === "dvd" \? "experimental" : "bw",/);
 assert.match(page, /plan\.geo = null;/);
+assert.match(page, /saved\.ladder_file\?\{ladder_field:saved\.ladder_file\}:\{\}/, 'a ladder field reaches the image job');
 console.log('design export rules: geometry choice, black-and-white textures, grids passed');

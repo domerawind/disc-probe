@@ -113,7 +113,8 @@ export function experimentalContent(doc, media, slots = []) {
     if (!a.colour || !shown.has(a.layer)) continue;
     for (const m of doc.materials) {
       const spec = String(m.spec).toUpperCase();
-      if (a.colour.materials.includes(m.id) && !plain.has(spec) && !colours.includes(spec)) colours.push(spec);
+      // Ladder colour picks textures from the model, so it has no materials list.
+      if ((a.colour.materials ?? []).includes(m.id) && !plain.has(spec) && !colours.includes(spec)) colours.push(spec);
     }
   }
   const effects = (doc.assignments ?? []).filter((a) => a.effect && (a.layer === undefined || shown.has(a.layer))).length +

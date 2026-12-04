@@ -392,6 +392,18 @@ select.sel { height: 34px; padding: 0 8px; border: 1px solid var(--rule-strong);
 .ws .ed-tone input[type=range]::-moz-range-progress { height:2px;background:var(--ink); }
 .ws .ed-tone input[type=range]::-moz-range-thumb { width:14px;height:14px;background:var(--ink);border:0;border-radius:2px; }
 .ws .ed-tone input[type=range]:disabled { cursor:default;opacity:.4; }
+/* spatial ladder: a model chosen on the server, not a colour table in the work */
+.ws .ed-ladder-actions { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px; }
+.ws .ed-ladder-actions .sbtn { width:100%;min-height:40px;padding:0 4px;font-size:13px; }
+.ws .ed-ladder-status { color:var(--ink);overflow-wrap:anywhere; }
+.ws .ed-ladder-row { display:grid;grid-template-columns:5.5em minmax(0,1fr);align-items:center;gap:8px;font-size:14px;color:var(--ink-2); }
+.ws .ed-ladder-row .seg { justify-self:stretch; }
+.ws .ed-ladder-row select { min-height:40px; }
+.ws .ed-ladder-row input[type=range] { appearance:none;width:100%;height:32px;margin:0;background:transparent;cursor:pointer; }
+.ws .ed-ladder-row input[type=range]::-webkit-slider-runnable-track { height:2px;background:var(--rule-strong); }
+.ws .ed-ladder-row input[type=range]::-webkit-slider-thumb { appearance:none;width:14px;height:14px;margin-top:-6px;background:var(--ink);border-radius:2px; }
+.ws .ed-ladder-row input[type=range]::-moz-range-track { height:2px;background:var(--rule-strong); }
+.ws .ed-ladder-row input[type=range]::-moz-range-thumb { width:14px;height:14px;background:var(--ink);border:0;border-radius:2px; }
 /* Short windows keep the last tools reachable at their full hit size. */
 @media (max-height:850px) { .ws .tools-v { max-height:calc(100% - 64px);overflow-y:auto;overflow-x:hidden;padding-right:8px;scrollbar-width:thin; } }
 

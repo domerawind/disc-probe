@@ -58,9 +58,38 @@ python -m discprobe.ladder_cli picture cover.png out/disc.iso \
 python -m discprobe.ladder_cli preview work.json out/preview.png --ladder-model ladder_model.npz
 ```
 
-## Optional Patch for `discprobe/__main__.py`
+## Web UI
 
-To expose `--ladder-model` and `--ladder-field` directly on the main `python -m discprobe` subcommands (`compose`, `image`, `simulate`), apply the following minimal additions in `discprobe/__main__.py`:
+The design page exposes the architecture next to the fitted colour table. A DVD picture layer has a
+**配色方式** (colour method) switch: **实拍查表** is the fitted table as before, **梯度配色** solves the layer
+from a ladder model instead.
+
+Spatial-ladder mode keeps the model out of the work document. The active model belongs to the server
+session and reaches every job through the `DISCPROBE_LADDER_MODEL` environment variable:
+
+- start the server with `python -m discprobe webui --ladder-model ladder_model.npz`, or
+- pick a model in the panel: **导入模型…** loads an `.npz` or a DiscColorStudio calibration `.json`
+  (32 MiB at most), **演示模型** installs a synthetic 30-slot, 89-carrier model, **清除** unloads it.
+
+The panel also sets the observation (**观察方式**: 正面看/按机位看), the field resolution
+(600, 900 or 1200; 600 is usually enough) and the solver stability. A fill then writes
+
+```json
+{"colour": {"method": "spatial-ladder", "viewing": "eye", "stability": 0.5, "field_size": 600}}
+```
+
+so the same work document reads back on the command line with `compose --ladder-model …`. `POST /api/compose`
+returns `ladder_file` for the solved field, and the design page passes that as `ladder_field` to the `image`
+job; the model is inherited from the server environment. `GET /api/ladder-model` reports the active model
+(`loaded`, `name`, `path`, `signature`, `carriers`, `slots`, `cycle_length`, `spatial`, `synthetic`) and
+`POST /api/ladder-model` accepts `{"synthetic": true}`, `{"clear": true}` or
+`{"filename": …, "data_b64": …}`.
+
+## Applied Wiring in `discprobe/__main__.py`
+
+Commit `0565548` already wires `--ladder-model` into the main `python -m discprobe` subcommands (`compose`,
+`image`, `simulate`, `webui`) and `--ladder-field` into `image`. The patch below is the shape it took, kept
+here as a reference:
 
 ```diff
 --- a/discprobe/__main__.py

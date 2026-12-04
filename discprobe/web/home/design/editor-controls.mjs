@@ -139,8 +139,11 @@ export const controls={
         }
       },true);
     }
-    if(this.panelState().tab==='colour-picture'&&!this.colourPalette&&!this.colourPaletteLoading&&!this.colourPaletteError)
-      this.loadColourPalette();
+    if(this.panelState().tab==='colour-picture'){
+      if(this.options.colourMethod==='spatial-ladder'){
+        if(this.ladderInfo===undefined&&!this.ladderLoading&&!this.ladderError)this.loadLadderModel();
+      }else if(!this.colourPalette&&!this.colourPaletteLoading&&!this.colourPaletteError)this.loadColourPalette();
+    }
   },
   rememberColourIntro(){
     this.colourIntroSeen=true;
@@ -187,12 +190,14 @@ export const controls={
     this.click(e);
   },
   colourPictureHTML(){
-    const s=this.s,lang=this.h.lang(),state=this.panelState(),w=colourPictureWords(lang);
+    const s=this.s,lang=this.h.lang(),state=this.panelState(),w=colourPictureWords(lang),lw=this.ladderWords;
     const rig=this.rig(),open=this.rigOpen(),picture=this.pictureLayer(),words=this.colourWords;
+    const ladder=this.options.colourMethod==='spatial-ladder',info=this.ladderInfo;
     const poseStatus=!rigReady(rig,this.rigData)?w.needsPose:this.rigState==='error'?w.poseFailed:w.poseLoading;
     const available=s.layers.some(layer=>layer.kind==='image'&&layer.px&&!layer.shape);
     const reason=!picture?(available?w.pickPicture:w.needsPicture):picture.locked?w.lockedPicture:!open?poseStatus:
-      this.colourPaletteError?words.unavailable:!this.colourPalette?words.loading:'';
+      ladder?(!info?lw.busy:this.ladderError?lw.failed:!info.loaded?lw.none:'')
+      :(this.colourPaletteError?words.unavailable:!this.colourPalette?words.loading:'');
     const table=this.colourPalette?.table??s.assignments.find(a=>a.layer===s.selected&&a.colour)?.colour.table;
     if(this.colourIntroSeen===undefined){
       try{this.colourIntroSeen=globalThis.window?.localStorage.getItem(COLOUR_INTRO_SEEN)==='1';}
@@ -202,20 +207,48 @@ export const controls={
     const steps=colourRigSteps(rig,this.rigData,lang,{
       distanceDraft:state.distanceDraft,state:this.rigState,error:this.rigError,
     });
-    return intro+steps+`<section class="ed-rig-step">
+    const method=`<section class="ed-rig-step">
+      <h3>${lw.method}</h3>
+      <div class="seg" role="group" aria-label="${lw.method}">${[['fitted',lw.fitted],['spatial-ladder',lw.ladder]].map(([k,label])=>`<button type="button" data-ed-choice="colourMethod" data-value="${k}" aria-pressed="${this.options.colourMethod===k}">${label}</button>`).join('')}</div>
+    </section>`;
+    return intro+method+(ladder?this.ladderPanelHTML():'')+steps+`<section class="ed-rig-step">
       <h3>${w.preview}</h3>
       ${reason?`<p id="ed-colour-action-help" class="note" role="status">${reason}</p>`:''}
       <button class="sbtn ed-apply" type="button" data-ed-action="fill" data-ed-colour-preview
         ${reason?'disabled aria-describedby="ed-colour-action-help"':''}>${w.generate}</button>
-      <label class="ed-inline"><input data-ed="directionArrow" type="checkbox" ${state.directionArrow?'checked':''}>${this.arrowWords.label}</label>
+      ${ladder?'':`<label class="ed-inline"><input data-ed="directionArrow" type="checkbox" ${state.directionArrow?'checked':''}>${this.arrowWords.label}</label>`}
       <p class="note ed-colour-estimate">${w.validation}</p>
     </section>`+
     colourShootGuide(this.shootingSetup(),lang,state.shootGuide)+
     `<details class="ed-help"><summary>${words.about}</summary>
       <p class="note quiet">${words.advice}</p>
       <p class="note quiet">${words.poseWarning}</p>
-      ${table?.fitted?`<p class="note quiet">${words.calibrated}</p><p class="note quiet">${words.unseen}</p>`:''}
+      ${!ladder&&table?.fitted?`<p class="note quiet">${words.calibrated}</p><p class="note quiet">${words.unseen}</p>`:''}
     </details>`;
+  },
+  // The ladder model is a server-side object: this panel only imports, demos or clears it.
+  ladderPanelHTML(){
+    const lw=this.ladderWords,info=this.ladderInfo,busy=!!this.ladderBusy;
+    const detail=!info?lw.busy:!info.loaded?lw.none:[info.name??lw.model,`${info.carriers} ${lw.carriers}`,
+      `${info.slots} ${lw.slots}`,info.spatial?lw.spatial:lw.plain,info.synthetic?lw.synthetic:''].filter(Boolean).join(' · ');
+    const seg=(key,label,keys,value)=>`<div class="ed-ladder-row"><span>${label}</span><div class="seg" role="group" aria-label="${label}">${keys.map(([k,t])=>`<button type="button" data-ed-choice="${key}" data-value="${k}" aria-pressed="${value===k}">${t}</button>`).join('')}</div></div>`;
+    return `<section class="ed-rig-step ed-ladder">
+      <h3>${lw.model}</h3>
+      <p class="note ed-ladder-status" role="status">${esc(detail)}</p>
+      <div class="ed-ladder-actions">
+        <button class="sbtn" type="button" data-ed-action="ladder-import" ${busy?'disabled':''}>${lw.import}</button>
+        <button class="sbtn" type="button" data-ed-action="ladder-demo" ${busy?'disabled':''}>${lw.demo}</button>
+        <button class="sbtn" type="button" data-ed-action="ladder-clear" ${busy||!info?.loaded?'disabled':''}>${lw.clear}</button>
+        <input type="file" accept=".npz,.json" data-ed-ladder-file hidden>
+      </div>
+      <p class="note quiet">${lw.hint}</p>
+      ${seg('ladderView',lw.view,[['eye',lw.eye],['rig',lw.rig]],this.options.ladderView)}
+      <label class="ed-ladder-row"><span>${lw.field}</span>
+        <select data-ed="ladderField" aria-label="${lw.field}">${[600,900,1200].map(n=>`<option value="${n}" ${+this.options.ladderField===n?'selected':''}>${n} × ${n}</option>`).join('')}</select></label>
+      <label class="ed-ladder-row"><span>${lw.stability}</span>
+        <input data-ed="ladderStability" type="range" min="0" max="1" step="0.05" value="${this.options.ladderStability}" aria-label="${lw.stability}"></label>
+      <p class="note quiet">${lw.fieldNote}</p>
+    </section>`;
   },
   // DVD opens the picture workflow; hand-picked materials share the existing rig.
   materialsHTML(){const s=this.s,t=this.t,lang=this.h.lang(),w=rigWords(lang),open=!!this.rigOpen?.(),zh=lang==='zh';

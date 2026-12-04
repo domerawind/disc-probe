@@ -36,6 +36,27 @@ const ARROW_WORDS={
     ring:'The writable ring is too narrow for the direction arrow.',
     slots:'There is no room for another layer or material fill. The direction arrow was skipped.'}
 };
+// Spatial-ladder colour: the model gives a carrier set at every position instead of a fitted table.
+const LADDER_WORDS={
+  zh:{method:'配色方式',fitted:'实拍查表',ladder:'梯度配色',model:'梯度模型',
+    none:'还没加载梯度模型。',busy:'正在加载梯度模型…',failed:'梯度模型加载失败',
+    carriers:'载波',slots:'槽位',spatial:'立体',plain:'平面',synthetic:'演示模型',
+    import:'导入模型…',demo:'演示模型',clear:'清除',
+    view:'观察方式',eye:'正面看',rig:'按机位看',field:'场分辨率',stability:'稳定度',
+    hint:'空间梯度按模型逐位置算出载波组合，不查色表。',
+    fieldNote:'场分辨率越高越慢，一般 600 就够。',
+    needsModel:'先加载梯度模型，才能生成配色。',
+    tooBig:'梯度模型文件不能超过 32 MiB。'},
+  en:{method:'Colour method',fitted:'Photo table',ladder:'Spatial gradient',model:'Ladder model',
+    none:'No ladder model loaded yet.',busy:'Loading the ladder model…',failed:'The ladder model could not be loaded',
+    carriers:'carriers',slots:'slots',spatial:'spatial',plain:'flat',synthetic:'demo',
+    import:'Import model…',demo:'Demo model',clear:'Clear',
+    view:'Viewing',eye:'Head on',rig:'From the camera',field:'Field resolution',stability:'Stability',
+    hint:'Spatial gradient asks the model for a carrier set at every position instead of a colour table.',
+    fieldNote:'A higher field resolution is slower; 600 is usually enough.',
+    needsModel:'Load a ladder model before generating colours.',
+    tooBig:'A ladder model file must be 32 MiB or less.'}
+};
 
 function arrowShape([inner,outer]){
   const points=directionArrow.data_side_mm;
@@ -49,7 +70,7 @@ function arrowShape([inner,outer]){
 }
 
 export class Editor {
-  constructor(host){this.h=host;this.palette=null;this.tool='move';this.options={inner:30,outer:46,start:15,end:120,tolerance:18,feather:0,contiguous:true,operation:'replace',snap:true,fillKind:'material',pattern:'diamond',coordinates:'cartesian',pitch_mm:5,size_mm:.75,angle_deg:0,effect:'flow',y1:55,y2:100,target:'layer'};this.revision=0;
+  constructor(host){this.h=host;this.palette=null;this.tool='move';this.options={inner:30,outer:46,start:15,end:120,tolerance:18,feather:0,contiguous:true,operation:'replace',snap:true,fillKind:'material',pattern:'diamond',coordinates:'cartesian',pitch_mm:5,size_mm:.75,angle_deg:0,effect:'flow',y1:55,y2:100,target:'layer',colourMethod:'fitted',ladderView:'rig',ladderField:600,ladderStability:.5};this.revision=0;
     fetch(new URL('./swatches.json',import.meta.url)).then(r=>r.json()).then(p=>{p.swatches=Object.entries(p.swatches).map(([name,m])=>({...m,name:name.split(' ')[0],rgb:m.srgb,period_um:m.periods_um[0]}));this.palette=p;this.lightCache=new Map();this.init();this.panels();this.invalidate();this.h.draw();}).catch(e=>this.h.error(String(e)));
     this.rigState='loading';this.rigData=null;this.rigSets={};
     fetch(new URL('./pose-swatches.json',import.meta.url)).then(r=>{if(!r.ok)throw Error(r.status);return r.json();}).then(d=>{this.rigData=d;this.rigState='ready';this.addSets(d);this.rigSync();this.panels();})
@@ -84,6 +105,7 @@ export class Editor {
   get s(){return this.h.state();} get t(){return WORDS[this.h.lang()]??WORDS.zh;}
   get colourWords(){return COLOUR_WORDS[this.h.lang()]??COLOUR_WORDS.zh;}
   get arrowWords(){return ARROW_WORDS[this.h.lang()]??ARROW_WORDS.zh;}
+  get ladderWords(){return LADDER_WORDS[this.h.lang()]??LADDER_WORDS.zh;}
   hasColour(){return this.s?.assignments?.some(a=>a.colour)??false;}
   loadColourPalette(){
     if(this.colourPaletteLoading)return;
@@ -91,6 +113,43 @@ export class Editor {
     fetch('/api/editor-colour-palette').then(async r=>{
       const data=await r.json();if(!r.ok)throw Error(data.error??r.statusText);this.colourPalette=data;
     }).catch(e=>{this.colourPaletteError=String(e.message??e);}).finally(()=>{this.colourPaletteLoading=false;this.right();});
+  }
+  // The ladder model lives on the server: it is imported once per work session, not stored in the document.
+  loadLadderModel(){
+    if(this.ladderLoading)return;
+    this.ladderLoading=true;
+    fetch('/api/ladder-model').then(async r=>{
+      const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error??r.statusText);
+      this.ladderInfo=data;this.ladderError=null;
+    }).catch(e=>{this.ladderError=String(e.message??e);}).finally(()=>{this.ladderLoading=false;this.right();});
+  }
+  async postLadder(body){
+    this.ladderBusy=true;this.ladderError=null;this.right();
+    try{
+      const r=await fetch('/api/ladder-model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      const data=await r.json().catch(()=>({}));if(!r.ok)throw Error(data.error??r.statusText);
+      this.ladderInfo=data;this.ladderChanged();
+    }catch(e){this.ladderError=String(e.message??e);}
+    finally{this.ladderBusy=false;this.invalidate();this.right();}
+  }
+  demoLadderModel(){return this.postLadder({synthetic:true});}
+  clearLadderModel(){return this.postLadder({clear:true});}
+  async uploadLadderModel(file){
+    if(!file)return;
+    if(file.size>32*1024*1024){this.h.error(this.ladderWords.tooBig);return;}
+    const bytes=new Uint8Array(await file.arrayBuffer());
+    let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
+    return this.postLadder({filename:file.name,data_b64:btoa(binary)});
+  }
+  // A model change or a viewing setting changes what the existing ladder fill asks for: update it in place.
+  ladderChanged(){
+    const l=this.pictureLayer();if(!l)return;
+    const a=this.s.assignments.find(a=>a.layer===l.id&&a.colour?.method==='spatial-ladder');
+    if(!a)return;
+    a.colour.viewing=this.options.ladderView==='eye'?'eye':'rig';
+    a.colour.stability=+this.options.ladderStability;
+    a.colour.field_size=+this.options.ladderField;
+    this.invalidate();this.h.changed();
   }
   init(){const s=this.s;if(!s)return;s.maskGrid??=O.grid();s.selections??=[];s.assignments??=[];
     if(!s.materials&&this.palette)s.materials=[{id:'background',spec:'B9',rgb:[205,200,190]},...this.palette.swatches];
@@ -126,21 +185,26 @@ export class Editor {
     if(el.matches('[data-ed-rig-mm]')){if(e.type==='change')this.setRig({flash_mm:el.value===''?null:+el.value});return;}
     if(el.matches('[data-ed-name]')){this.maskName=el.value;return;}
     if(el.matches('[data-ed-layer-name]')){const l=this.s.layers.find(l=>l.id===this.s.selected);if(l&&!l.locked)this.mutate(()=>{l.name=el.value.trim()||l.name;this.h.rebuild();});return;}
+    if(el.matches('[data-ed-ladder-file]')){const f=el.files?.[0];el.value='';if(f)this.uploadLadderModel(f);return;}
     if(!el.dataset.ed)return;
     if(el.dataset.ed==='directionArrow'){this.panelState().directionArrow=el.checked;return;}
     this.options[el.dataset.ed]=el.type==='checkbox'?el.checked:el.type==='number'?+el.value:el.value;
     if(['fillKind','target'].includes(el.dataset.ed))this.right();
+    if(['ladderField','ladderStability'].includes(el.dataset.ed))this.ladderChanged();
   }
   click(e){const b=e.target.closest('[data-ed-tool],[data-ed-action],[data-ed-material],[data-ed-rig],[data-ed-tab],[data-ed-choice]');if(!b)return;e.preventDefault();e.stopPropagation();
     if(b.disabled)return;
     if(b.dataset.edTab){this.showTab(b.dataset.edTab);this.h.dom().right.querySelector(`[data-ed-tab="${b.dataset.edTab}"]`)?.focus();return;}
-    if(b.dataset.edChoice){const key=b.dataset.edChoice;if(key==='target'&&b.dataset.value==='mask'&&!this.hasFillSelection())return;this.options[key]=b.dataset.value;if(key==='fillKind'&&b.dataset.value==='colour')this.loadColourPalette();this.right();this.h.dom().right.querySelector(`[data-ed-choice="${key}"][data-value="${b.dataset.value}"]`)?.focus();return;}
+    if(b.dataset.edChoice){const key=b.dataset.edChoice;if(key==='target'&&b.dataset.value==='mask'&&!this.hasFillSelection())return;this.options[key]=b.dataset.value;if(key==='fillKind'&&b.dataset.value==='colour')this.loadColourPalette();if(key==='colourMethod'&&b.dataset.value==='spatial-ladder')this.loadLadderModel();if(key==='ladderView')this.ladderChanged();this.right();this.h.dom().right.querySelector(`[data-ed-choice="${key}"][data-value="${b.dataset.value}"]`)?.focus();return;}
     if(b.dataset.edTool){this.h.tool(b.dataset.edTool);this.left();this.h.dom().canvas.focus();return;}
     if(b.dataset.edMaterial){const all=!!b.closest('.ed-all');this.material=b.dataset.edMaterial;this.swatches();this.h.dom().right.querySelector(`${all?'.ed-all ':'.ed-shown '}[data-ed-material="${this.material}"]`)?.focus({preventScroll:true});return;}
     if(b.dataset.edRig){if(b.disabled)return;const v=b.dataset.value;this.setRig(b.dataset.edRig==='phone'?{phone:v}:{height:v});return;}
     const a=b.dataset.edAction,l=this.s.layers.find(l=>l.id===this.s.selected);
     if(['copy','cut','delete','keep'].includes(a))return this.h.selectionEdit(a);
     if(a==='rig-change'){this.panelState().rigExpanded=!this.panelState().rigExpanded;this.right();this.h.dom().right.querySelector('[data-ed-action=rig-change]')?.focus();return;}
+    if(a==='ladder-import'){this.h.dom().right.querySelector('[data-ed-ladder-file]')?.click();return;}
+    if(a==='ladder-demo'){this.demoLadderModel();return;}
+    if(a==='ladder-clear'){this.clearLadderModel();return;}
     if(a==='fill')return this.fill();
     if(a==='tone-reset'){const l=this.pictureLayer();if(l&&!l.locked)this.mutate(()=>{l.tone=undefined;});return;}
     if(a==='select'){const tool=['rectangle','ring','sector'].includes(this.tool)?this.tool:'ring';return this.select({tool,...this.options,a:[-30,-30],b:[30,30]},this.options.operation);}
@@ -158,7 +222,7 @@ export class Editor {
   }
   select(def,op='replace',rgba=null){this.init();this.selectionOptions(def);const mask=O.selection(def,this.s.maskGrid,rgba),prior=this.s.selections.find(s=>s.id===this.s.activeMask);this.mutate(()=>{const bits=O.booleanMask(prior?O.bytes(prior.bits):new Uint8Array(mask.length),mask,op),id=crypto.randomUUID();this.s.selections.push({id,name:this.maskName?.trim()||this.t[def.tool],bits:O.base64(bits),named:false,definition:def});this.s.activeMask=id;this.options.target='mask';});}
   fill(){this.init();if(!this.rigOpen()){this.h.error(rigWords(this.h.lang()).locked);return;}const o=this.options;
-    if(o.fillKind==='colour'&&this.s.media==='dvd')return this.fillColour();
+    if(o.fillKind==='colour'&&this.s.media==='dvd')return o.colourMethod==='spatial-ladder'?this.fillLadder():this.fillColour();
     const target=o.target==='mask'&&this.s.activeMask?{selection:this.s.activeMask}:{layer:this.s.selected},l=this.s.layers.find(l=>l.id===target.layer);if(!target.selection&&(!l||l.locked)){this.h.error(this.t.none);return;}
     const added=!this.s.materials.some(m=>m.id===this.material)?this.palette?.swatches.find(m=>m.id===this.material):null;
     if(added&&this.s.materials.length>=256){this.h.error(this.h.lang()==='zh'?'一件作品最多使用 256 种材质，请先减少材质。':'A work can use at most 256 materials. Reduce its materials first.');return;}
@@ -206,6 +270,18 @@ export class Editor {
       }
     });
     if(skipped)this.h.error(skipped);
+  }
+  // Spatial-ladder colour: one assignment for the picture; the server's compositor solves the field from the model.
+  fillLadder(){
+    const s=this.s,l=this.pictureLayer(),info=this.ladderInfo,lw=this.ladderWords;
+    if(s.media!=='dvd'||!l||l.locked)return;
+    if(!info?.loaded){this.h.error(info?lw.needsModel:lw.busy);return;}
+    const assignments=s.assignments.filter(a=>!(a.layer===l.id&&a.colour));
+    this.mutate(()=>{
+      s.assignments=[...assignments,{id:crypto.randomUUID(),layer:l.id,
+        colour:{method:'spatial-ladder',viewing:this.options.ladderView==='eye'?'eye':'rig',
+          stability:+this.options.ladderStability,field_size:+this.options.ladderField}}];
+    });
   }
   snap(p){if(!this.options.snap)return p;const v=this.h.view(),tol=7/v.s;let [x,y]=p;if(Math.abs(x)<tol)x=0;if(Math.abs(y)<tol)y=0;const r=Math.hypot(x,y),near=[7.5,17,...(this.s.media==='cd'?[26,58]:[24,58]),30,40,50,60].find(n=>Math.abs(r-n)<tol);if(near&&r){x*=near/r;y*=near/r;}return [O.q(x),O.q(y)];}
   pointer(type,e,mm){if(this.tool==='move'&&!this.drag&&!this.selectionHit(mm))return false;

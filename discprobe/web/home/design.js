@@ -1983,9 +1983,10 @@ export async function makeBurnFile(onProgress = () => {}, { signal, effects } = 
     delete files.layout.review;
     buildLeft();
   }
+  // A ladder model reaches the job through DISCPROBE_LADDER_MODEL, so only the solved field travels here.
   const run = await fetch("/api/run", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "image", media: plan.media, ...(link ? { work: link.id } : {}), ...(filesToken ? {files_token:filesToken} : {}), args: { geo: geoPath, design_npy: saved.design_npy, ...(saved.textures?{textures:saved.textures}:{}), ...fileArguments(files), output, r_max: rMax } }),
+    body: JSON.stringify({ action: "image", media: plan.media, ...(link ? { work: link.id } : {}), ...(filesToken ? {files_token:filesToken} : {}), args: { geo: geoPath, design_npy: saved.design_npy, ...(saved.textures?{textures:saved.textures}:{}), ...(saved.ladder_file?{ladder_field:saved.ladder_file}:{}), ...fileArguments(files), output, r_max: rMax } }),
   });
   const job = await run.json().catch(() => ({}));
   if (!run.ok) throw new Error(localImageError(job.error) || t.failed);
