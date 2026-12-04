@@ -133,6 +133,79 @@ class Renderer:
         self.palettes=OrderedDict()
         self.ladder_fields=OrderedDict()
 
+    def set_ladder_model(self, ladder_model):
+        """Update the active ladder model and clear cached previews and fields."""
+        with _RENDER_LOCK:
+            self.ladder_model = ladder_model
+            self.images.clear()
+            self.ladder_fields.clear()
+
+    def _resolve_ladder_model(self, document, *, allow_missing=False):
+        first_ladder = next(
+            (a['colour'] for a in document['assignments'] if editor_ops.is_ladder_colour(a.get('colour'))),
+            None,
+        )
+        model_src = self.ladder_model if self.ladder_model is not None else (first_ladder or {}).get('model')
+        if allow_missing:
+            try:
+                obj = editor_ops._load_ladder_model(model_src)
+            except (OSError, ValueError, KeyError, json.JSONDecodeError):
+                return None, None
+        else:
+            obj = editor_ops._load_ladder_model(model_src)
+        return obj, (obj.signature, bool(obj.is_spatial), id(obj))
+
+    def _get_ladder_field(self, document, digest, size, quality, ladder_model_obj, ladder_model_key):
+        preview_grid_size = min(size, 600) if quality == 'draft' else min(size, 1024)
+        lf_key = (digest, preview_grid_size, ladder_model_key)
+        lf = self.ladder_fields.get(lf_key)
+        if lf is None:
+            lf = editor_ops.compose_ladder(
+                document,
+                g=editor_ops.grid(preview_grid_size),
+                ladder_model=ladder_model_obj,
+            )
+            if lf is not None:
+                self.ladder_fields[lf_key] = lf
+                while len(self.ladder_fields) > 8:
+                    self.ladder_fields.popitem(last=False)
+        else:
+            self.ladder_fields.move_to_end(lf_key)
+        return lf
+
+    def _composite_ladder(self, image, document, digest, size, quality, ladder_model_obj, ladder_model_key,
+                          *, raw_pose=None, pose=None, exposure=0, rotate_deg=0):
+        import numpy as np
+        from PIL import Image
+        from . import ladder_solver
+
+        lf = self._get_ladder_field(document, digest, size, quality, ladder_model_obj, ladder_model_key)
+        if lf is None:
+            return image
+        pview = (_preview_viewing_for_pose(lf['viewing'], raw_pose, pose)
+                 if pose is not None else (lf.get('viewing') or {'mode': 'eye'}))
+        lrgb = ladder_solver.preview_field(
+            lf['bands'],
+            lf['mask'],
+            ladder_model_obj,
+            pview,
+            spatial=lf.get('spatial'),
+        )
+        lrgb = _apply_exposure_rgb(lrgb, exposure)
+        limg = Image.fromarray(lrgb, mode='RGB')
+        lmask = Image.fromarray(lf['mask'].astype(np.uint8) * 255, mode='L')
+        if limg.size != (size, size):
+            limg = limg.resize((size, size), Image.Resampling.BILINEAR)
+            lmask = lmask.resize((size, size), Image.Resampling.NEAREST)
+        if rotate_deg:
+            limg = limg.rotate(rotate_deg, resample=Image.Resampling.BILINEAR)
+            lmask = lmask.rotate(rotate_deg, resample=Image.Resampling.NEAREST)
+        base_arr = np.array(image.convert('RGB'))
+        l_arr = np.array(limg)
+        m_arr = np.array(lmask) >= 128
+        base_arr[m_arr] = l_arr[m_arr]
+        return Image.fromarray(base_arr, mode='RGB')
+
     def render(self,payload):
         if not isinstance(payload,dict):
             raise ValueError('invalid preview request')
@@ -173,14 +246,10 @@ class Renderer:
             table = simulate_a3.tables()
         ladder_model_obj = None
         ladder_model_key = None
-        if has_ladder and view == 'lamp':
-            first_ladder = next(
-                (a['colour'] for a in document['assignments'] if editor_ops.is_ladder_colour(a.get('colour'))),
-                None,
+        if has_ladder:
+            ladder_model_obj, ladder_model_key = self._resolve_ladder_model(
+                document, allow_missing=(view == 'burn'),
             )
-            model_src = self.ladder_model if self.ladder_model is not None else (first_ladder or {}).get('model')
-            ladder_model_obj = editor_ops._load_ladder_model(model_src)
-            ladder_model_key = (ladder_model_obj.signature, bool(ladder_model_obj.is_spatial), id(ladder_model_obj))
         source = (table['source_key'], table.get('fallback', {}).get('source_key'))
         design_key = (digest, source) if has_colour else digest
         raw_pose_dict = raw_pose if isinstance(raw_pose, dict) else {}
@@ -208,6 +277,10 @@ class Renderer:
                 self.designs.move_to_end(design_key)
             if view == 'burn':
                 image = burn_map(design, size, document['materials'], table)
+                if has_ladder and ladder_model_obj is not None:
+                    image = self._composite_ladder(
+                        image, document, digest, size, quality, ladder_model_obj, ladder_model_key,
+                    )
             else:
                 fitted = has_colour and table['fitted']
                 image=simulate_a3.render(design,size,materials=document['materials'],fine=quality=='full',annulus_mm=document['annulus_mm'],table=table,exposure=exposure,
@@ -215,47 +288,10 @@ class Renderer:
                 if fitted:
                     image = mark_unseen_angles(image, pose, table, document['annulus_mm'])
                 if has_ladder:
-                    import numpy as np
-                    from PIL import Image
-                    from . import ladder_solver
-                    preview_grid_size = min(size, 600) if quality == 'draft' else min(size, 1024)
-                    lf_key = (digest, preview_grid_size, ladder_model_key)
-                    lf = self.ladder_fields.get(lf_key)
-                    if lf is None:
-                        lf = editor_ops.compose_ladder(
-                            document,
-                            g=editor_ops.grid(preview_grid_size),
-                            ladder_model=ladder_model_obj,
-                        )
-                        if lf is not None:
-                            self.ladder_fields[lf_key] = lf
-                            while len(self.ladder_fields) > 8:
-                                self.ladder_fields.popitem(last=False)
-                    else:
-                        self.ladder_fields.move_to_end(lf_key)
-                    if lf is not None:
-                        pview = _preview_viewing_for_pose(lf['viewing'], raw_pose, pose)
-                        lrgb = ladder_solver.preview_field(
-                            lf['bands'],
-                            lf['mask'],
-                            ladder_model_obj,
-                            pview,
-                            spatial=lf.get('spatial'),
-                        )
-                        lrgb = _apply_exposure_rgb(lrgb, exposure)
-                        limg = Image.fromarray(lrgb, mode='RGB')
-                        lmask = Image.fromarray(lf['mask'].astype(np.uint8) * 255, mode='L')
-                        if limg.size != (size, size):
-                            limg = limg.resize((size, size), Image.Resampling.BILINEAR)
-                            lmask = lmask.resize((size, size), Image.Resampling.NEAREST)
-                        if pose['rotate']:
-                            limg = limg.rotate(pose['rotate'], resample=Image.Resampling.BILINEAR)
-                            lmask = lmask.rotate(pose['rotate'], resample=Image.Resampling.NEAREST)
-                        base_arr = np.array(image.convert('RGB'))
-                        l_arr = np.array(limg)
-                        m_arr = np.array(lmask) >= 128
-                        base_arr[m_arr] = l_arr[m_arr]
-                        image = Image.fromarray(base_arr, mode='RGB')
+                    image = self._composite_ladder(
+                        image, document, digest, size, quality, ladder_model_obj, ladder_model_key,
+                        raw_pose=raw_pose, pose=pose, exposure=exposure, rotate_deg=pose['rotate'],
+                    )
             data=png_bytes(image)
             self.images[key]=data
             while len(self.images)>12 or sum(map(len,self.images.values()))>32*1024*1024:

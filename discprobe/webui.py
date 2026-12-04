@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+import base64
 import hashlib
 import hmac
 import ipaddress
@@ -51,6 +52,7 @@ OPTIONS = {
     "random": {"sectors": "sectors", "seed": "seed", "output": "path"},
     "checkdisc": {"geo": "geo", "output": "path", "sectors": "sectors"},
     "image": {"geo": "geo", "picture": "path", "design": "path", "design_npy": "path", "output": "path",
+              "ladder_field": "path", "ladder_model": "path",
               "diameter_mm": "diameter", "r_max": "radius", "along_track_frames": "frames",
               "dark": "texture", "light": "texture", "textures": "texture_list",
               "no_photo_l": "flag", "reading_drive": "device_id",
@@ -719,8 +721,11 @@ class Backend:
         self._injected_disc_reader = disc_reader
         self.closed = False
         self.folder = self.root / ".webui-jobs"
+        self.ladder_model_path = Path(p) if (p := os.environ.get("DISCPROBE_LADDER_MODEL")) else None
+        self.ladder_model_synthetic = False
+        self._ladder_info_cache = None
         from .editor_preview import Renderer
-        self.editor_renderer = Renderer(ladder_model=os.environ.get("DISCPROBE_LADDER_MODEL") or None)
+        self.editor_renderer = Renderer(ladder_model=str(self.ladder_model_path) if self.ladder_model_path else None)
 
     def state(self, media=None):
         """The workflow for one disc type. The page asks for the type of the work it has open; the server's
@@ -1294,6 +1299,97 @@ class Backend:
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise APIError(f'Template export: {exc}') from exc
 
+    def active_ladder_model(self) -> str | None:
+        """Return the active spatial-ladder model path if configured."""
+        return str(self.ladder_model_path) if self.ladder_model_path else (os.environ.get("DISCPROBE_LADDER_MODEL") or None)
+
+    def ladder_model_info(self) -> dict:
+        """Return summary metadata for the active spatial-ladder model."""
+        from . import ladder_model
+        active = self.active_ladder_model()
+        if active:
+            p = Path(active)
+            if p.is_file():
+                cache_key = (str(p), p.stat().st_mtime_ns)
+                if self._ladder_info_cache is not None and self._ladder_info_cache[0] == cache_key:
+                    return dict(self._ladder_info_cache[1], synthetic=bool(self.ladder_model_synthetic))
+                m = ladder_model.load_dcs_json(p) if p.suffix.lower() == ".json" else ladder_model.load_npz(p)
+                info = {
+                    "loaded": True,
+                    "name": p.name,
+                    "path": str(p),
+                    "signature": m.signature,
+                    "carriers": len(m.carrier_periods_t),
+                    "slots": len(m.slot_periods_t),
+                    "cycle_length": m.cycle_length,
+                    "spatial": bool(m.is_spatial),
+                    "synthetic": bool(self.ladder_model_synthetic),
+                }
+                self._ladder_info_cache = (cache_key, info)
+                return dict(info)
+        return {"loaded": False, "name": None, "path": None, "synthetic": False}
+
+    def _activate_ladder_model(self, path: Path | None, *, synthetic: bool) -> dict:
+        self.ladder_model_path = path
+        self.ladder_model_synthetic = synthetic
+        self._ladder_info_cache = None
+        self.editor_renderer.set_ladder_model(str(path) if path is not None else None)
+        if path is not None:
+            os.environ["DISCPROBE_LADDER_MODEL"] = str(path)
+        else:
+            os.environ.pop("DISCPROBE_LADDER_MODEL", None)
+        return self.ladder_model_info()
+
+    def set_ladder_model(self, payload: dict) -> dict:
+        """Load a synthetic or uploaded spatial-ladder model, or clear the active model."""
+        from . import ladder_model
+        if not isinstance(payload, dict):
+            raise APIError("expected synthetic, clear, or filename + data_b64", 400)
+        if payload.get("clear"):
+            return self._activate_ladder_model(None, synthetic=False)
+        folder = self.root / "designs"
+        if not folder.resolve().is_relative_to(self.root):
+            raise APIError("design directory must stay inside the workspace")
+        if payload.get("synthetic"):
+            folder.mkdir(exist_ok=True)
+            m = ladder_model.synthetic_model(n_slots=30, n_carriers=89)
+            path = folder / "ladder-synthetic.npz"
+            ladder_model.save_npz(m, path)
+            return self._activate_ladder_model(path, synthetic=True)
+        if payload.get("data_b64") is not None and payload.get("filename"):
+            suffix = Path(str(payload["filename"])).suffix.lower()
+            if suffix not in {".npz", ".json"}:
+                raise APIError("ladder model must be .npz or .json", 400)
+            data_b64 = payload["data_b64"]
+            if not isinstance(data_b64, str):
+                raise APIError("invalid base64 ladder model data", 400)
+            try:
+                raw = base64.b64decode(data_b64, validate=True)
+            except (ValueError, TypeError) as exc:
+                raise APIError(str(exc), 400) from exc
+            if not 0 < len(raw) <= 32 * 1024 * 1024:
+                raise APIError("ladder model must be between 1 byte and 32 MiB", 400)
+            folder.mkdir(exist_ok=True)
+            saved = folder / ("ladder-" + secrets.token_hex(6) + suffix)
+            npz_path = None
+            try:
+                saved.write_bytes(raw)
+                if suffix == ".json":
+                    m = ladder_model.load_dcs_json(saved)
+                    npz_path = saved.with_suffix(".npz")
+                    ladder_model.save_npz(m, npz_path)
+                    active_path = npz_path
+                else:
+                    ladder_model.load_npz(saved)
+                    active_path = saved
+            except (OSError, ValueError, KeyError, TypeError, IndexError, json.JSONDecodeError) as exc:
+                saved.unlink(missing_ok=True)
+                if npz_path is not None:
+                    npz_path.unlink(missing_ok=True)
+                raise APIError(str(exc), 400) from exc
+            return self._activate_ladder_model(active_path, synthetic=False)
+        raise APIError("expected synthetic, clear, or filename + data_b64", 400)
+
     def compose_document(self, document: dict) -> dict:
         """Save the portable work and compose with the same pure core as the CLI."""
         from .editor_ops import compose_file, validate, migrate
@@ -1306,11 +1402,15 @@ class Backend:
             path = folder / ("work-" + secrets.token_hex(8) + ".json")
             path.write_text(json.dumps(document), encoding="utf8")
             target = path.with_suffix(".npy")
-            compose_file(path, target, ladder_model=os.environ.get("DISCPROBE_LADDER_MODEL") or None)
+            compose_file(path, target, ladder_model=self.active_ladder_model())
             textures = [m["spec"] for m in document["materials"]]
-            return dict(work=path.relative_to(self.root).as_posix(),
-                        design_npy=target.relative_to(self.root).as_posix(),
-                        textures=textures, textures_used=self._textures_used(target, textures))
+            result = dict(work=path.relative_to(self.root).as_posix(),
+                          design_npy=target.relative_to(self.root).as_posix(),
+                          textures=textures, textures_used=self._textures_used(target, textures))
+            ladder_target = target.with_suffix(".ladder.npz")
+            if ladder_target.is_file():
+                result["ladder_file"] = ladder_target.relative_to(self.root).as_posix()
+            return result
         except (ValueError, KeyError, TypeError) as exc:
             raise APIError(str(exc)) from exc
 
@@ -2020,6 +2120,9 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError) as exc:
                     raise APIError(str(exc)) from exc
                 return
+            if path == "/api/ladder-model":
+                self._json(200, backend.ladder_model_info())
+                return
             if path == "/api/news":
                 from . import news
                 # Server is a ThreadingHTTPServer: network I/O stays in this
@@ -2276,6 +2379,11 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get_content_type() != "application/json":
                     raise APIError("application/json required", 415)
                 self._json(200, self.server.backend.compose_document(json.loads(self._body(COMPOSE_BYTES))))
+                return
+            if urlsplit(self.path).path == "/api/ladder-model":
+                if self.headers.get_content_type() != "application/json":
+                    raise APIError("application/json required", 415)
+                self._json(200, self.server.backend.set_ladder_model(json.loads(self._body(48 * 1024 * 1024))))
                 return
             if urlsplit(self.path).path == "/api/colour-input":
                 from PIL import Image
