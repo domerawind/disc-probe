@@ -1584,6 +1584,8 @@ TEXT = {
     "about a minute": "约一分钟",
     "Burn the ISO on a blank from the batch you measured, then look at the data side in the dark.": "把 ISO 刻到同批空盘上，然后在暗处看数据面。",
     "as long as your burner takes": "取决于你的刻录软件",
+    "spatial-ladder calibration model (.npz or DiscColorStudio .json; otherwise DISCPROBE_LADDER_MODEL)": "空间阶梯彩色校准模型（.npz 或 DiscColorStudio .json；不给时用 DISCPROBE_LADDER_MODEL）",
+    "solved spatial-ladder band field (.ladder.npz; auto-detected from .textures.json if present)": "已求解的空间阶梯频带场（.ladder.npz；存在 .textures.json 时自动检测）",
 }
 
 BLOCKS = {

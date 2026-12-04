@@ -9,6 +9,7 @@ import copy
 import io
 import json
 import math
+import os
 from collections import deque
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -134,6 +135,8 @@ def _load_ladder_model(ladder_model):
     from . import ladder_model as lm
     if isinstance(ladder_model, lm.LadderModel):
         return ladder_model
+    if ladder_model is None:
+        ladder_model = os.environ.get("DISCPROBE_LADDER_MODEL") or None
     if isinstance(ladder_model, (str, Path)):
         p = Path(ladder_model)
         if p.suffix.lower() == ".json":

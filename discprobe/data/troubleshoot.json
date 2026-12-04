@@ -457,7 +457,7 @@
     "steps": {"zh": ["选择 DVD 图片层，抖动用 ordered 或 nearest，选择不同且存在的材料。"], "en": ["Use a DVD picture layer with ordered or nearest dithering and choose distinct materials from the available list."]},
     "commands": [],
     "manual": {"zh": "docs/MANUAL.md#刻图纹理与颜色", "en": "docs/MANUAL.en.md#burning-pictures-textures-and-colour"},
-    "sources": [{"path": "discprobe/editor_ops.py", "line": 177, "keyword": "DVD picture layer"}, {"path": "discprobe/editor_ops.py", "line": 180, "keyword": "ordered or nearest dithering"}, {"path": "discprobe/editor_ops.py", "line": 186, "keyword": "distinct known material IDs"}]
+    "sources": [{"path": "discprobe/editor_ops.py", "line": 303, "keyword": "DVD picture layer"}, {"path": "discprobe/editor_ops.py", "line": 313, "keyword": "ordered or nearest dithering"}, {"path": "discprobe/editor_ops.py", "line": 319, "keyword": "distinct known material IDs"}]
   },
   {
     "id": "editor-raster-fallback",
@@ -467,7 +467,7 @@
     "steps": {"zh": ["SVG 保留页面生成的光栅副本；旧的以路径表示图层的 edit 文档走 image --design。"], "en": ["Keep the page’s raster fallback with its SVG. For old path-based edit documents, use image --design."]},
     "commands": ["python -m discprobe image --geo <run> --design <design> --output iso/picture.iso"],
     "manual": {"zh": "docs/MANUAL.md#刻图纹理与颜色", "en": "docs/MANUAL.en.md#burning-pictures-textures-and-colour"},
-    "sources": [{"path": "discprobe/editor_ops.py", "line": 140, "keyword": "SVG requires the page raster fallback"}, {"path": "discprobe/editor_ops.py", "line": 142, "keyword": "use image --design"}]
+    "sources": [{"path": "discprobe/editor_ops.py", "line": 267, "keyword": "SVG requires the page raster fallback"}, {"path": "discprobe/editor_ops.py", "line": 269, "keyword": "use image --design"}]
   },
   {
     "id": "fax-connection",
@@ -967,7 +967,7 @@
     "steps": {"zh": ["检查出图输出是否提示已省略外圈。把图案缩小或向内移，检查预览里的可刻环带，再生成镜像。"], "en": ["Check the image output for an omitted outer ring. Shrink or move the artwork inward, check the writable annulus in the preview, then regenerate the image."]},
     "commands": [],
     "manual": {"zh": "docs/MANUAL.md#刻图纹理与颜色", "en": "docs/MANUAL.en.md#burning-pictures-textures-and-colour"},
-    "sources": [{"path": "discprobe/__main__.py", "line": 1335, "keyword": "a drawing out to the rim stops where the disc does"}, {"path": "discprobe/__main__.py", "line": 1340, "keyword": "outermost ring is left out"}, {"path": "docs/MANUAL.md", "line": 166, "keyword": "灰色部分不能绘制"}]
+    "sources": [{"path": "discprobe/__main__.py", "line": 1352, "keyword": "a drawing out to the rim stops where the disc does"}, {"path": "discprobe/__main__.py", "line": 1357, "keyword": "outermost ring is left out"}, {"path": "docs/MANUAL.md", "line": 166, "keyword": "灰色部分不能绘制"}]
   },
   {
     "id": "picture-path",
@@ -1167,7 +1167,7 @@
     "steps": {"zh": ["用 webui status 查看当前地址、运行模式和任务。要换设置，等任务结束后运行 webui stop，再用新参数启动。", "只有明确指定 --new-instance 才会绕过默认实例复用。"], "en": ["Use webui status to see the current address, mode and tasks. To change the settings, wait for the tasks to finish, run webui stop, then start with the new options.", "An explicit --new-instance bypasses the normal instance reuse."]},
     "commands": ["python -m discprobe webui status", "python -m discprobe webui stop"],
     "manual": {"zh": "README.md#网页", "en": "README.en.md#web-page"},
-    "sources": [{"path": "discprobe/web_instance.py", "line": 166, "keyword": "previous = None if new_instance else _existing(path)"}, {"path": "discprobe/web_instance.py", "line": 196, "keyword": "Run discprobe webui stop before changing them"}, {"path": "discprobe/web_instance.py", "line": 266, "keyword": "if result[\"tasks\"]:"}, {"path": "discprobe/__main__.py", "line": 2838, "keyword": "without replacing the existing instance"}]
+    "sources": [{"path": "discprobe/web_instance.py", "line": 166, "keyword": "previous = None if new_instance else _existing(path)"}, {"path": "discprobe/web_instance.py", "line": 196, "keyword": "Run discprobe webui stop before changing them"}, {"path": "discprobe/web_instance.py", "line": 266, "keyword": "if result[\"tasks\"]:"}, {"path": "discprobe/__main__.py", "line": 2858, "keyword": "without replacing the existing instance"}]
   },
   {
     "id": "web-offline",
@@ -1197,7 +1197,7 @@
     "steps": {"zh": ["打开当前启动输出里的完整地址，或运行 webui status 查看已登记的 URL。需要更换首选端口时，先等任务结束并停止服务，再用 --port 启动。"], "en": ["Open the full address from the launch output, or use webui status to see the registered URL. To change the preferred port, wait for active tasks and stop the service, then relaunch with --port."]},
     "commands": ["python -m discprobe webui status"],
     "manual": {"zh": "README.md#网页", "en": "README.en.md#web-page"},
-    "sources": [{"path": "discprobe/web_instance.py", "line": 173, "keyword": "exc.errno != errno.EADDRINUSE"}, {"path": "discprobe/web_instance.py", "line": 176, "keyword": "server = factory(0)"}, {"path": "discprobe/web_instance.py", "line": 198, "keyword": "previous[\"port\"]"}, {"path": "discprobe/__main__.py", "line": 2834, "keyword": "uses a free port if occupied"}]
+    "sources": [{"path": "discprobe/web_instance.py", "line": 173, "keyword": "exc.errno != errno.EADDRINUSE"}, {"path": "discprobe/web_instance.py", "line": 176, "keyword": "server = factory(0)"}, {"path": "discprobe/web_instance.py", "line": 198, "keyword": "previous[\"port\"]"}, {"path": "discprobe/__main__.py", "line": 2854, "keyword": "uses a free port if occupied"}]
   },
   {
     "id": "web-port-invalid",
@@ -1207,7 +1207,7 @@
     "steps": {"zh": ["使用一个可用的端口，例如手册示例的 8765，打开服务打印的地址。"], "en": ["Use an available port, such as 8765 from the installation guide, and open the address printed by the server."]},
     "commands": ["python -m discprobe webui --port 8765"],
     "manual": {"zh": "README.md#网页", "en": "README.en.md#web-page"},
-    "sources": [{"path": "discprobe/webui.py", "line": 1637, "keyword": "0 <= port <= 65535"}, {"path": "discprobe/webui.py", "line": 1638, "keyword": "invalid port"}, {"path": "discprobe/__main__.py", "line": 2834, "keyword": "preferred HTTP port"}]
+    "sources": [{"path": "discprobe/webui.py", "line": 1637, "keyword": "0 <= port <= 65535"}, {"path": "discprobe/webui.py", "line": 1638, "keyword": "invalid port"}, {"path": "discprobe/__main__.py", "line": 2854, "keyword": "preferred HTTP port"}]
   },
   {
     "id": "web-startup-error",

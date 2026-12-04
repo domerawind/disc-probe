@@ -720,7 +720,7 @@ class Backend:
         self.closed = False
         self.folder = self.root / ".webui-jobs"
         from .editor_preview import Renderer
-        self.editor_renderer = Renderer()
+        self.editor_renderer = Renderer(ladder_model=os.environ.get("DISCPROBE_LADDER_MODEL") or None)
 
     def state(self, media=None):
         """The workflow for one disc type. The page asks for the type of the work it has open; the server's
@@ -1306,7 +1306,7 @@ class Backend:
             path = folder / ("work-" + secrets.token_hex(8) + ".json")
             path.write_text(json.dumps(document), encoding="utf8")
             target = path.with_suffix(".npy")
-            compose_file(path, target)
+            compose_file(path, target, ladder_model=os.environ.get("DISCPROBE_LADDER_MODEL") or None)
             textures = [m["spec"] for m in document["materials"]]
             return dict(work=path.relative_to(self.root).as_posix(),
                         design_npy=target.relative_to(self.root).as_posix(),
@@ -2485,7 +2485,7 @@ def run(args):
     except ValueError as exc:
         sys.exit(str(exc))
     path_options = {"texlib": "DISCPROBE_TEXLIB", "table": "DISCPROBE_COLOUR_TABLE",
-                    "materials": "DISCPROBE_COLOUR_MATERIALS"}
+                    "materials": "DISCPROBE_COLOUR_MATERIALS", "ladder_model": "DISCPROBE_LADDER_MODEL"}
     asset_paths = {}
     for option, env in path_options.items():
         value = getattr(args, option, None) or os.environ.get(env)
@@ -2497,7 +2497,7 @@ def run(args):
     def server(port):
         if getattr(args, "texlib", None):
             texlib.configure(args.texlib)
-        for option in ("table", "materials"):
+        for option in ("table", "materials", "ladder_model"):
             if value := getattr(args, option, None):
                 os.environ[path_options[option]] = str(texlib.safe(value))
         backend = Backend(media=args.media, out=args.out, drive_provider=(lambda: []) if no_drives else None)

@@ -1140,7 +1140,8 @@ def cmd_simulate(args):
             pose = dict(camera=args.camera,flash=args.flash,rotate=args.rotate)
             if any('colour' in a for a in document.get('assignments', [])):
                 pose = {k:v for k,v in pose.items() if k=='rotate' or v != getattr(simulate,k.upper())}
-            data,_=Renderer(args.table).render(dict(document=document,size=args.size,pose=pose))
+            data,_=Renderer(args.table, ladder_model=getattr(args, "ladder_model", None)).render(
+                dict(document=document,size=args.size,pose=pose))
             Path(args.output).write_bytes(data)
             print(i18n.tr("Prediction from a model, not a photo; real contrast and brightness may differ."))
             return
@@ -1190,13 +1191,18 @@ def _require_fit_media(args, fit, tiles: bool = False) -> None:
 
 
 def cmd_compose(args):
-    from .editor_ops import compose_file
+    from .editor_ops import compose_file, has_ladder
     try:
-        doc = compose_file(args.work, args.out, table_path=args.table)
+        doc = compose_file(args.work, args.out, table_path=args.table,
+                           ladder_model=getattr(args, "ladder_model", None))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         sys.exit(str(exc))
     print(f"{args.out}: uint8 material labels; {len(doc['materials'])} textures")
     print(f"Texture order: {os.path.splitext(args.out)[0]}.textures.json")
+    if has_ladder(doc):
+        ladder_path = os.path.splitext(args.out)[0] + ".ladder.npz"
+        if os.path.isfile(ladder_path):
+            print(f"Ladder field: {ladder_path}")
 
 
 def cmd_colour_design(args):
@@ -1238,6 +1244,17 @@ def cmd_image(args, *, show_next=True):
     # Resolve the library link before doing image work; completion is recorded only after verification.
     from .works_link import check_work, image_completed
     check_work(args)
+    ladder_field = getattr(args, "ladder_field", None)
+    ladder_model = getattr(args, "ladder_model", None)
+    if ladder_field is None and getattr(args, "design_npy", None):
+        from pathlib import Path
+        manifest_path = Path(args.design_npy).with_suffix(".textures.json")
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+            if manifest.get("ladder_file"):
+                ladder_field = str(Path(args.design_npy).parent / manifest["ladder_file"])
+    if (ladder_field or ladder_model) and args.media != "dvd":
+        sys.exit("spatial-ladder colour is only supported on DVD")
     from . import burn_gate, image_output, imagecheck, imagedisc
     from . import starter
     trial = starter.is_record(args.geo)
@@ -1356,6 +1373,9 @@ def cmd_image(args, *, show_next=True):
         lead = min(writer.sectors_to_radius(u, v, bit, args.random_below_mm), total)
         print(f"Random data up to {args.random_below_mm:g} mm (LBA {lead}); the picture starts there.")
     extra = {**({"first_lba": first} if first else {}), **({"lead_lba": lead} if lead else {})}
+    if ladder_field is not None:
+        extra["ladder_field"] = ladder_field
+        extra["ladder_model"] = ladder_model or os.environ.get("DISCPROBE_LADDER_MODEL") or None
     from . import discid
     file_layout = None
     if getattr(args, 'files', None):
@@ -2861,6 +2881,11 @@ def _build_parser():
         sub.choices[name].add_argument('--texlib', help='read-only texture library directory (otherwise DISCPROBE_TEXLIB)')
     for name in ('simulate','compose','colour-design','webui'):
         sub.choices[name].add_argument('--table', help='override the bundled colour-picture table with an NPZ file')
+    for name in ('compose', 'image', 'simulate', 'webui'):
+        sub.choices[name].add_argument('--ladder-model', default=None,
+                                       help='spatial-ladder calibration model (.npz or DiscColorStudio .json; otherwise DISCPROBE_LADDER_MODEL)')
+    sub.choices['image'].add_argument('--ladder-field', default=None,
+                                      help='solved spatial-ladder band field (.ladder.npz; auto-detected from .textures.json if present)')
     sub.choices['webui'].add_argument('--materials', help='override the bundled colour-picture material set with JSON')
 
     # Add media only to commands with an implemented CD path. Existing DVD

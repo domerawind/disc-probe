@@ -104,9 +104,23 @@ def _preview_viewing_for_pose(base_viewing, requested_pose, pose):
         viewing["mode"] = "rig"
         viewing["camera"] = pose["camera"]
         viewing["flash"] = pose["flash"]
+    if viewing.get("mode") == "rig":
+        viewing.setdefault("camera", pose["camera"])
+        viewing.setdefault("flash", pose["flash"])
+        rotate_deg = float(pose.get("rotate", 0.0))
+        if rotate_deg:
+            import numpy as np
+            from . import ladder_model
+            rad = -math.radians(rotate_deg)
+            viewing["camera"] = tuple(
+                float(v) for v in ladder_model._rot_z(np.asarray(viewing["camera"], dtype=np.float64), rad)
+            )
+            viewing["flash"] = tuple(
+                float(v) for v in ladder_model._rot_z(np.asarray(viewing["flash"], dtype=np.float64), rad)
+            )
     elif viewing.get("mode") == "eye":
         base_rot = float(viewing.get("disc_rotation_deg", 0.0))
-        viewing["disc_rotation_deg"] = (base_rot + float(pose.get("rotate", 0.0))) % 360.0
+        viewing["disc_rotation_deg"] = (base_rot - float(pose.get("rotate", 0.0))) % 360.0
     return viewing
 
 
@@ -169,7 +183,13 @@ class Renderer:
             ladder_model_key = (ladder_model_obj.signature, bool(ladder_model_obj.is_spatial), id(ladder_model_obj))
         source = (table['source_key'], table.get('fallback', {}).get('source_key'))
         design_key = (digest, source) if has_colour else digest
-        key=json.dumps([digest,pose,size,quality,source,view,exposure,ladder_model_key],sort_keys=True,separators=(',',':'))
+        raw_pose_dict = raw_pose if isinstance(raw_pose, dict) else {}
+        pose_override_key = (
+            raw_pose_dict.get('mode'),
+            'camera' in raw_pose_dict,
+            'flash' in raw_pose_dict,
+        )
+        key=json.dumps([digest,pose,pose_override_key,size,quality,source,view,exposure,ladder_model_key],sort_keys=True,separators=(',',':'))
         meta=dict(document_hash=digest,size=size,quality=quality,cache_hit=False)
         with _RENDER_LOCK:
             if key in self.images:
@@ -228,7 +248,7 @@ class Renderer:
                         if limg.size != (size, size):
                             limg = limg.resize((size, size), Image.Resampling.BILINEAR)
                             lmask = lmask.resize((size, size), Image.Resampling.NEAREST)
-                        if pose['rotate'] and pview.get('mode') == 'rig':
+                        if pose['rotate']:
                             limg = limg.rotate(pose['rotate'], resample=Image.Resampling.BILINEAR)
                             lmask = lmask.rotate(pose['rotate'], resample=Image.Resampling.NEAREST)
                         base_arr = np.array(image.convert('RGB'))

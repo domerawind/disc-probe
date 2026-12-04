@@ -40,8 +40,8 @@ When `editor_ops.compose_file(work_json, design_npy, ladder_model=...)` runs:
 ## Standalone CLI (`discprobe.ladder_cli`)
 
 ```bash
-# 1. Convert a DiscColorStudio calibration JSON to compact NPZ
-python -m tools.build_ladder_model --dcs-json colour_model.json --out ladder_model.npz
+# 1. Convert a DiscColorStudio calibration JSON to compact NPZ (--from-dcs or --dcs-json)
+python -m tools.build_ladder_model --dcs-json colour_model.json --out ladder_model.npz --audit-report audit.json --strict
 
 # 2. Compose a work document into design.npy + design.ladder.npz
 python -m discprobe.ladder_cli compose work.json out/design.npy --ladder-model ladder_model.npz

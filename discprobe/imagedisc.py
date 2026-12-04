@@ -354,6 +354,13 @@ def _job_init(job: dict) -> None:
     _JOB.update(job)
     if "design_file" in job:
         _JOB["design"] = np.load(job["design_file"], mmap_mode="r")
+    if "ladder_bands_file" in job or "ladder_mask_file" in job:
+        lf = dict(job["ladder_field"])
+        if "ladder_bands_file" in job:
+            lf["bands"] = np.load(job["ladder_bands_file"], mmap_mode="r")
+        if "ladder_mask_file" in job:
+            lf["mask"] = np.load(job["ladder_mask_file"], mmap_mode="r")
+        _JOB["ladder_field"] = lf
 
 
 SHARED_DESIGN_BYTES = 64 << 20     # above this the workers read the design from one file, not a copy each
@@ -364,7 +371,7 @@ def _resolve_ladder(ladder_field, ladder_model):
     if ladder_field is None:
         return None, None
     from pathlib import Path
-    from . import ladder_model as lm, ladder_solver
+    from . import ladder_model as lm, ladder_solver, ladder_writer
     if isinstance(ladder_field, (str, os.PathLike)):
         bands, mask, meta = ladder_solver.load_field(ladder_field)
         lf = {
@@ -385,6 +392,9 @@ def _resolve_ladder(ladder_field, ladder_model):
         }
     else:
         raise ValueError("ladder_field must be a .ladder.npz path or a dict with 'bands' and 'mask'")
+    lf["mask_span"] = ladder_writer.mask_radial_span(lf["mask"])
+    if ladder_model is None:
+        ladder_model = os.environ.get("DISCPROBE_LADDER_MODEL") or None
     if isinstance(ladder_model, lm.LadderModel):
         model = ladder_model
     elif isinstance(ladder_model, (str, os.PathLike)):
@@ -398,6 +408,7 @@ def _resolve_ladder(ladder_field, ladder_model):
 def _overlay_ladder(q: np.ndarray, lf: dict, model, u: float, v: float, bit_mm: float,
                     lba0: int, count: int, correction) -> np.ndarray:
     from . import ladder_writer
+    extra = {"mask_span": lf["mask_span"]} if "mask_span" in lf else {}
     return ladder_writer.sector_q_ladder(
         lf["bands"],
         lf["mask"],
@@ -411,6 +422,7 @@ def _overlay_ladder(q: np.ndarray, lf: dict, model, u: float, v: float, bit_mm: 
         correction=correction,
         fallback_q=q,
         spatial=lf.get("spatial"),
+        **extra,
     )
 
 
@@ -433,6 +445,9 @@ def _job_chunk(span):
                     q = _overlay_ladder(q, lf, lmodel, j['u'], j['v'], j['bit_mm'], lo, hi-lo, j['correction'])
                 data[lo-a:hi-a] = q ^ _scramble_masks(j['media'], np.arange(lo, hi))
         return a, n, data.tobytes()
+    if a + n <= j["lead_lba"]:
+        q = np.random.default_rng(a).integers(0, 256, (n, dvd.SECTOR_BYTES), dtype=np.uint8)
+        return a, n, (q ^ _scramble_masks(j["media"], np.arange(a, a + n))).tobytes()
     q = _sector_q(j["design"], j["texs"], j["u"], j["v"], j["bit_mm"], a, n, j["correction"], j["media"])
     if lf is not None:
         q = _overlay_ladder(q, lf, lmodel, j["u"], j["v"], j["bit_mm"], a, n, j["correction"])
@@ -477,20 +492,32 @@ def _write_chunks(path: str, job: dict, spans, first_lba: int):
         f.truncate(total * dvd.SECTOR_BYTES)
     shared = {**job, "path": path, "first_lba": first_lba}
     design_file = None
+    bands_file = None
+    mask_file = None
     if job["design"].nbytes > SHARED_DESIGN_BYTES:      # 576 MB at 5 um: once on disk, not once per worker
         design_file = path + ".design.npy"
         np.save(design_file, np.ascontiguousarray(job["design"]))
         shared = {k: v for k, v in shared.items() if k != "design"} | {"design_file": design_file}
+    lf = job.get("ladder_field")
+    if lf is not None and lf["bands"].nbytes > SHARED_DESIGN_BYTES:
+        bands_file = path + ".ladder_bands.npy"
+        mask_file = path + ".ladder_mask.npy"
+        np.save(bands_file, np.ascontiguousarray(lf["bands"]))
+        np.save(mask_file, np.ascontiguousarray(lf["mask"]))
+        shared["ladder_field"] = {k: v for k, v in lf.items() if k not in ("bands", "mask")}
+        shared["ladder_bands_file"] = bands_file
+        shared["ladder_mask_file"] = mask_file
     try:
         with ProcessPoolExecutor(max_workers=count, initializer=_job_init, initargs=(shared,)) as pool:
             for done in as_completed([pool.submit(_job_chunk_to_file, span) for span in spans]):
                 yield done.result()
     finally:
-        if design_file:
-            try:
-                os.remove(design_file)
-            except OSError:
-                pass
+        for tmp_file in (design_file, bands_file, mask_file):
+            if tmp_file:
+                try:
+                    os.remove(tmp_file)
+                except OSError:
+                    pass
 
 
 def write_iso(path: str, design: np.ndarray, u: float, v: float, bit_nm: float, total_sectors: int,
@@ -502,6 +529,9 @@ def write_iso(path: str, design: np.ndarray, u: float, v: float, bit_nm: float, 
     there; it then has no file system of its own. Sectors below lead_lba hold random data instead of the design:
     a GU70N in a USB case failed to write a picture from the first sector on, yet wrote textures after random data."""
     texs = _textures(design, dark, light, textures)
+    lf, lmodel = _resolve_ladder(ladder_field, ladder_model)
+    if lf is not None and media != "dvd":
+        raise ValueError("spatial ladder colour is supported only on DVD media")
     identity = None
     from . import discid
     if file_layout is not None:
@@ -520,17 +550,21 @@ def write_iso(path: str, design: np.ndarray, u: float, v: float, bit_nm: float, 
         discid.positions(total_sectors)
         # DVD ECC covers 16 sectors; BD clusters cover 32. Keep the entire
         # containing block/cluster clear, including parity beyond the ID file.
+        lba_start = min(32, max(0, lead_lba))
         labels = _sample(design, u, v, bit_nm * 1e-6, 0, 32, correction, media)
-        if file_layout is None and np.any(labels[min(32, max(0, lead_lba)):] != 0):
+        if file_layout is None and np.any(labels[lba_start:] != 0):
             raise ValueError("Disc identity overlaps the drawing; leave an inner background margin")
+        if file_layout is None and lf is not None and lba_start < 32:
+            from . import ladder_writer
+            if ladder_writer.mask_hits_lbas(
+                lf["mask"], u, v, bit_nm * 1e-6, lba_start, 32 - lba_start, correction
+            ):
+                raise ValueError("Disc identity overlaps the drawing; leave an inner background margin")
         identity = discid.create(code=disc_id_code, design=design, u=u, v=v, bit_nm=bit_nm,
                                  textures=texs, meta=meta, command=(meta or {}).get("identity_command", "image"))
         discid.encode_copy(identity, 0)
         discid.notice()
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    lf, lmodel = _resolve_ladder(ladder_field, ladder_model)
-    if lf is not None and media != "dvd":
-        raise ValueError("spatial ladder colour is supported only on DVD media")
     job = {"design": design, "texs": texs, "u": u, "v": v, "bit_mm": bit_nm * 1e-6, "correction": correction,
            "media": media, "lead_lba": lead_lba}
     if lf is not None:
@@ -541,6 +575,8 @@ def write_iso(path: str, design: np.ndarray, u: float, v: float, bit_nm: float, 
     # Bound coordinate/label arrays to the old number of sample points per
     # chunk, even at per-byte resolution (DVD: 128 sectors at 10/5 um).
     chunk = max(1, CHUNK * group_bytes(design, media) // GROUP_BYTES)
+    if lf is not None:
+        chunk = min(chunk, 128)
     spans = [(a, min(chunk, total_sectors - a)) for a in range(first_lba, total_sectors, chunk)]
     next_report, count, written = 0.0, total_sectors - first_lba, 0
     for a, n in _write_chunks(path, job, spans, first_lba):

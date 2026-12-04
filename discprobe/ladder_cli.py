@@ -215,7 +215,7 @@ def _cmd_preview(args) -> int:
             raise ValueError("work document has no visible spatial-ladder colour layer")
         viewing = dict(lf["viewing"])
         if args.rotate and viewing.get("mode") == "eye":
-            viewing["disc_rotation_deg"] = (float(viewing.get("disc_rotation_deg", 0.0)) + args.rotate) % 360.0
+            viewing["disc_rotation_deg"] = (float(viewing.get("disc_rotation_deg", 0.0)) - args.rotate) % 360.0
         rgb = ladder_solver.preview_field(lf["bands"], lf["mask"], model, viewing, spatial=lf.get("spatial"))
         Image.fromarray(rgb, mode="RGB").save(out_path)
     else:

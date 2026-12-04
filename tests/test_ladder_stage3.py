@@ -372,10 +372,145 @@ def test_ladder_cli_end_to_end():
     print("PASS test_ladder_cli_end_to_end")
 
 
+def _make_asymmetric_ladder_doc(viewing, *, include_shape: bool = True) -> dict:
+    layers = [_make_rgba_layer(w=48, h=48, rgb=(230, 175, 55), alpha=255)]
+    if include_shape:
+        layers.append({
+            "id": 2,
+            "kind": "shape",
+            "visible": True,
+            "x": 35.0,
+            "y": 25.0,
+            "width": 16.0,
+            "height": 16.0,
+            "rot": 0.0,
+            "opacity": 1.0,
+            "shape": {"type": "rectangle"},
+        })
+    assignments = [
+        {
+            "id": "a1",
+            "layer": 1,
+            "colour": {
+                "method": "spatial-ladder",
+                "viewing": viewing,
+                "stability": 0.5,
+                "field_size": 120,
+            },
+        }
+    ]
+    if include_shape:
+        assignments.append({"id": "a2", "layer": 2, "material": "dark"})
+    return {
+        "version": 2,
+        "media": "dvd",
+        "cell": 0.02,
+        "annulus_mm": [24, 58],
+        "layers": layers,
+        "assignments": assignments,
+    }
+
+
+def _patch_center_px(x0_mm: float, y0_mm: float, rot_deg: float, size: int) -> tuple[int, int]:
+    import math
+    rad = math.radians(rot_deg)
+    rx = x0_mm * math.cos(rad) - y0_mm * math.sin(rad)
+    ry = x0_mm * math.sin(rad) + y0_mm * math.cos(rad)
+    col = int(round((rx + 60.0) / 120.0 * size))
+    row = int(round((60.0 - ry) / 120.0 * size))
+    return row, col
+
+
+def test_editor_preview_rotation_and_coordinate_alignment():
+    import io
+    from discprobe import simulate_a3
+
+    model = ladder_model.synthetic_model()
+    size = 240
+    rig_viewing = {"mode": "rig", "camera": [0.0, 41.0, 330.0], "flash": [-43.66, 21.21, 330.0]}
+    real_sim = getattr(simulate_a3, "__file__", None) is not None
+
+    for mode_label, viewing in (("eye", "eye"), ("rig", rig_viewing)):
+        doc = _make_asymmetric_ladder_doc(viewing, include_shape=True)
+        design = editor_ops.compose(doc)
+        renderer = editor_preview.Renderer(ladder_model=model)
+
+        for rot in (0, 90, 180, 270):
+            pose = {"rotate": rot}
+            png, _ = renderer.render({"document": doc, "size": size, "quality": "draft", "view": "lamp", "pose": pose})
+            ren_arr = np.asarray(Image.open(io.BytesIO(png)))
+
+            # editor_ops canvas y=+25 (down) maps to optical y=-25 at rotate=0
+            r_hit, c_hit = _patch_center_px(35.0, -25.0, rot, size)
+            if real_sim:
+                sim_img = simulate_a3.render(
+                    design, size, materials=editor_ops.validate(editor_ops.migrate(doc))["materials"],
+                    fine=False, annulus_mm=[24, 58], rotate=rot,
+                )
+                sim_arr = np.asarray(sim_img)
+                np.testing.assert_allclose(
+                    ren_arr[r_hit - 3 : r_hit + 4, c_hit - 3 : c_hit + 4],
+                    sim_arr[r_hit - 3 : r_hit + 4, c_hit - 3 : c_hit + 4],
+                    atol=1,
+                    err_msg=f"{mode_label} rotate={rot}: cutout/shape misaligned with simulate_a3",
+                )
+                for other_rot in (90, 180, 270):
+                    r_o, c_o = _patch_center_px(35.0, -25.0, rot + other_rot, size)
+                    diff = np.abs(
+                        ren_arr[r_o - 3 : r_o + 4, c_o - 3 : c_o + 4].astype(int)
+                        - sim_arr[r_o - 3 : r_o + 4, c_o - 3 : c_o + 4].astype(int)
+                    )
+                    assert diff.max() > 10, f"{mode_label} rotate={rot}: expected ladder overlay in non-cutout quadrant"
+            else:
+                assert np.all(ren_arr[r_hit - 3 : r_hit + 4, c_hit - 3 : c_hit + 4] == 20)
+
+    # Verify 'rig' mode lighting shifts under rotation rather than rotating rigidly with the disc
+    sym_doc = _make_asymmetric_ladder_doc(rig_viewing, include_shape=False)
+    sym_renderer = editor_preview.Renderer(ladder_model=model)
+    png0, _ = sym_renderer.render({"document": sym_doc, "size": size, "quality": "draft", "view": "lamp", "pose": {"rotate": 0}})
+    png90, _ = sym_renderer.render({"document": sym_doc, "size": size, "quality": "draft", "view": "lamp", "pose": {"rotate": 90}})
+    arr0 = np.asarray(Image.open(io.BytesIO(png0)))
+    arr90 = np.asarray(Image.open(io.BytesIO(png90)))
+    rigid_diff = float(np.mean(np.abs(arr90.astype(np.float64) - np.rot90(arr0, k=1).astype(np.float64))))
+    assert rigid_diff > 2.0, f"rig lighting appears to rotate rigidly with disc (mean diff={rigid_diff:.3f})"
+
+    # Verify cache keys never collide across explicit eye/rig pose overrides
+    _, m_eye = sym_renderer.render({
+        "document": sym_doc, "size": size, "quality": "draft", "view": "lamp", "pose": {"mode": "eye", "rotate": 0},
+    })
+    _, m_rig = sym_renderer.render({
+        "document": sym_doc, "size": size, "quality": "draft", "view": "lamp", "pose": {"mode": "rig", "rotate": 0},
+    })
+    _, m_cam = sym_renderer.render({
+        "document": sym_doc, "size": size, "quality": "draft", "view": "lamp",
+        "pose": {"camera": [0.0, 70.0, 330.0], "flash": [-43.66, 89.79, 330.0], "rotate": 0},
+    })
+    assert not m_eye["cache_hit"] and not m_rig["cache_hit"] and not m_cam["cache_hit"]
+
+    # Verify ladder_cli --fast-ladder eye-mode rotation matches base_rot - rotate
+    lf = editor_ops.compose_ladder(_make_asymmetric_ladder_doc("eye", include_shape=False), g=editor_ops.grid(120), ladder_model=model)
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        mpath = td_path / "model.npz"
+        wpath = td_path / "work.json"
+        opath = td_path / "fast90.png"
+        ladder_model.save_npz(model, mpath)
+        wpath.write_text(json.dumps(_make_asymmetric_ladder_doc("eye", include_shape=False)), encoding="utf-8")
+        assert ladder_cli.main([
+            "preview", str(wpath), str(opath), "--ladder-model", str(mpath), "--size", "120", "--rotate", "90", "--fast-ladder",
+        ]) == 0
+        got = np.asarray(Image.open(opath))
+        exp_view = dict(lf["viewing"], disc_rotation_deg=(float(lf["viewing"]["disc_rotation_deg"]) - 90.0) % 360.0)
+        exp = ladder_solver.preview_field(lf["bands"], lf["mask"], model, exp_view, spatial=lf.get("spatial"))
+        np.testing.assert_array_equal(got, exp)
+    print("PASS test_editor_preview_rotation_and_coordinate_alignment")
+
+
 if __name__ == "__main__":
     test_validate_and_compose_ladder()
     test_compose_file_writes_ladder_npz_and_manifest()
     test_editor_preview_ladder_renderer()
     test_imagedisc_write_and_verify_iso_with_ladder()
     test_ladder_cli_end_to_end()
-    print("ALL STAGE 3 TESTS PASSED (5/5)")
+    test_editor_preview_rotation_and_coordinate_alignment()
+    print("ALL STAGE 3 TESTS PASSED (6/6)")

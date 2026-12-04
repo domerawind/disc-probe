@@ -1,6 +1,7 @@
 """Stage 1 tests for band-ladder optical model, position-adaptive choices, and Lab QP solver."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -118,8 +119,9 @@ def test_solve_field_preview_and_roundtrip_io(tmp_path: Path):
     assert meta["viewing"] == viewing
 
 
-def test_load_dcs_json_and_audit(tmp_path: Path):
-    dcs_json = {
+def _sample_dcs_json(*, bytes_list: tuple[str, str, str] = ("A5", "B9", "66")) -> dict:
+    """Build a minimal 3-carrier DiscColorStudio ladder-model JSON payload."""
+    return {
         "UMin": 0.1,
         "UStep": 0.1,
         "Exposure": 1.0,
@@ -130,13 +132,16 @@ def test_load_dcs_json_and_audit(tmp_path: Path):
             {"PeriodT": 12.0, "Count": 3, "Gain": 1.0},
         ],
         "Carriers": [
-            {"PeriodT": 18.0, "Response": [[0.5, 0.2, 0.05]] * 3, "Bytes": "A5" * 91, "Trim": [0] * 92},
-            {"PeriodT": 15.0, "Response": [[0.2, 0.6, 0.1]] * 3, "Bytes": "B9" * 91, "Trim": [0] * 92},
-            {"PeriodT": 12.0, "Response": [[0.05, 0.2, 0.7]] * 3, "Bytes": "66" * 91, "Trim": [0] * 92},
+            {"PeriodT": 18.0, "Response": [[0.5, 0.2, 0.05]] * 3, "Bytes": bytes_list[0] * 91, "Trim": [0] * 92},
+            {"PeriodT": 15.0, "Response": [[0.2, 0.6, 0.1]] * 3, "Bytes": bytes_list[1] * 91, "Trim": [0] * 92},
+            {"PeriodT": 12.0, "Response": [[0.05, 0.2, 0.7]] * 3, "Bytes": bytes_list[2] * 91, "Trim": [0] * 92},
         ],
     }
+
+
+def test_load_dcs_json_and_audit(tmp_path: Path):
     src = tmp_path / "spatial-ladder-model.json"
-    src.write_text(json.dumps(dcs_json), encoding="utf-8")
+    src.write_text(json.dumps(_sample_dcs_json()), encoding="utf-8")
     loaded = M.load_dcs_json(src)
     assert loaded.is_spatial
     assert loaded.cycle_length == 5
@@ -145,4 +150,62 @@ def test_load_dcs_json_and_audit(tmp_path: Path):
 
     report = B.audit_carriers(loaded)
     assert report["carriers"] == 3
+    assert report["efmplus_checked"] is True
     assert report["carriers_with_0x92"] == []
+    assert report["failed_dsv"] == []
+
+
+def test_audit_carriers_flags_0x92():
+    model = M.synthetic_model(n_slots=4, n_carriers=6)
+    bad_bytes = model.carrier_bytes.copy()
+    bad_bytes[2, 17] = 0x92
+    flagged = replace(model, carrier_bytes=bad_bytes)
+
+    report = B.audit_carriers(flagged)
+    assert report["efmplus_checked"] is True
+    assert 2 in report["carriers_with_0x92"]
+    failed = [entry for entry in report["failed_dsv"] if entry["carrier"] == 2]
+    assert len(failed) == 1
+    assert failed[0]["has_0x92"] is True
+
+
+def test_build_ladder_model_main_dcs_json_and_audit_report(tmp_path: Path):
+    src = tmp_path / "colour_model.json"
+    out_npz = tmp_path / "ladder_model.npz"
+    audit_path = tmp_path / "audit.json"
+    src.write_text(json.dumps(_sample_dcs_json()), encoding="utf-8")
+
+    rc = B.main([
+        "--dcs-json",
+        str(src),
+        "--out",
+        str(out_npz),
+        "--audit-report",
+        str(audit_path),
+        "--strict",
+    ])
+    assert rc == 0
+    assert out_npz.exists()
+    assert audit_path.exists()
+
+    reloaded = M.load_npz(out_npz)
+    assert reloaded.signature == M.load_dcs_json(src).signature
+
+    audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    assert audit["efmplus_checked"] is True
+    assert audit["carriers"] == 3
+    assert audit["carriers_with_0x92"] == []
+    assert audit["failed_dsv"] == []
+
+    bad_src = tmp_path / "bad_model.json"
+    bad_src.write_text(json.dumps(_sample_dcs_json(bytes_list=("A5", "92", "66"))), encoding="utf-8")
+    rc_bad = B.main([
+        "--from-dcs",
+        str(bad_src),
+        "--out",
+        str(tmp_path / "bad.npz"),
+        "--audit-report",
+        str(tmp_path / "bad_audit.json"),
+        "--strict",
+    ])
+    assert rc_bad == 1
