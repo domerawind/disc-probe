@@ -235,6 +235,8 @@ export const controls={
     return `<section class="ed-rig-step ed-ladder">
       <h3>${lw.model}</h3>
       <p class="note ed-ladder-status" role="status">${esc(detail)}</p>
+      ${info?.loaded&&info.synthetic?`<p class="note loud" role="note">${lw.demoWarn}</p>`:''}
+      ${info?.loaded?`<p class="note quiet">${lw.viewHint}</p>`:''}
       <div class="ed-ladder-actions">
         <button class="sbtn" type="button" data-ed-action="ladder-import" ${busy?'disabled':''}>${lw.import}</button>
         <button class="sbtn" type="button" data-ed-action="ladder-demo" ${busy?'disabled':''}>${lw.demo}</button>

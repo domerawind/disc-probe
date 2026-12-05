@@ -319,6 +319,19 @@ def test_imagedisc_write_and_verify_iso_with_ladder():
             raise AssertionError("expected ValueError for media='bd' with ladder_field")
         except ValueError:
             pass
+
+        # A field solved with one model must not be burned with another: the colours would be wrong
+        other = ladder_model.synthetic_model(n_slots=12, n_carriers=89)
+        assert other.signature != model.signature
+        try:
+            imagedisc.write_iso(
+                str(td_path / "wrong.iso"), design, u, v, bit_nm, total_sectors,
+                textures=["B9", "A5"], log=lambda *a, **k: None,
+                ladder_field=field_npz, ladder_model=other,
+            )
+            raise AssertionError("expected ValueError when the model does not match the field")
+        except ValueError as exc:
+            assert "solved with model" in str(exc), exc
     print("PASS test_imagedisc_write_and_verify_iso_with_ladder")
 
 

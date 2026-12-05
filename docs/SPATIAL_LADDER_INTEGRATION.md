@@ -85,6 +85,40 @@ job; the model is inherited from the server environment. `GET /api/ladder-model`
 `POST /api/ladder-model` accepts `{"synthetic": true}`, `{"clear": true}` or
 `{"filename": …, "data_b64": …}`.
 
+## What a burn can and cannot show
+
+A solved field is a table of *byte combinations per position*, so the disc only shows the predicted
+colours if the model's bytes are the measured ones. Two consequences worth knowing before judging a
+burn:
+
+- **The demo model cannot burn real colour.** `演示模型` exists to prove the wiring, not the optics: its
+  per-carrier byte sequences are placeholders, so a disc made with it lands on the ordinary disc bytes
+  and looks like a normal dithered colour disc. Import a DiscColorStudio calibration `.json` (or an
+  `.npz` built from one) for an actual colour test. The panel says this in so many words.
+- **A spatial gradient needs more than one viewing angle.** The point of the ladder is that different
+  sectors carry different carrier sets; from a single camera angle it reads like the fitted table. Judge
+  it by looking at two or three angles (or by `simulate`), not by one photo.
+
+Verified end to end on 2026-12-04: a work document with
+`{"method": "spatial-ladder", "viewing": "rig", "stability": 0.5, "field_size": 1200}` (model signature
+`6802c3b697d566df`) composed to a 1200×1200 field, built into a DVD image whose `.image.json` carries the
+`spatial_ladder` block, and passed verification — the fitted colour table is not used anywhere on that
+path.
+
+## Guards against a silent fallback
+
+Three cases would otherwise put the fitted/background bytes on the disc while the UI says "gradient":
+
+1. **A ladder colour with no solved field** (for example the picture layer is hidden, so the solver has
+   nothing to work on). `Backend.compose_document` raises *"this work asks for a spatial ladder colour but
+   no ladder field was written; load the ladder model again and rebuild"* instead of returning a plain
+   composition.
+2. **A field burned with a different model than the one that solved it.** `imagedisc._resolve_ladder`
+   compares the field's `model_signature` with `LadderModel.signature` and raises *"the ladder field was
+   solved with model … but … was given"*. Without the check the disc would simply be wrong.
+3. **A missing `ladder_field` in the browser job.** `makeBurnFile` refuses to start the image job when the
+   document carries a ladder colour but `/api/compose` returned no `ladder_file`.
+
 ## Applied Wiring in `discprobe/__main__.py`
 
 Commit `0565548` already wires `--ladder-model` into the main `python -m discprobe` subcommands (`compose`,

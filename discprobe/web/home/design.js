@@ -1960,6 +1960,12 @@ export async function makeBurnFile(onProgress = () => {}, { signal, effects } = 
     // what the composed array really holds: in black and white, nothing but the two textures
     const extra = checkTextures(saved.textures_used ?? saved.textures, S.media, burn.mode);
     if (extra.length) throw new Error(t2.exp2.bwOnly(extra.join(" ")));
+    // A ladder work must carry its solved field into the image job, or the disc would fall back to
+    // the ordinary colour picture and look like the fitted result.
+    if (burn.doc.assignments.some(a => a.colour && (a.colour.method === 'ladder' || a.colour.method === 'spatial-ladder')) && !saved.ladder_file)
+      throw new Error(api.lang() === 'en'
+        ? 'This work uses gradient colour but the build produced no gradient field. Load the gradient model again and retry.'
+        : '这个作品用了梯度配色，但这次合成没有生成梯度场。请重新加载梯度模型再试，否则盘上就是普通的色彩结果。');
   }else{
   const { bits, rMax:rm } = await designBits((stage) => onProgress({ stage, fraction: null }));rMax=rm;
   stop();

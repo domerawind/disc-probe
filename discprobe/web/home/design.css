@@ -396,6 +396,7 @@ select.sel { height: 34px; padding: 0 8px; border: 1px solid var(--rule-strong);
 .ws .ed-ladder-actions { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px; }
 .ws .ed-ladder-actions .sbtn { width:100%;min-height:40px;padding:0 4px;font-size:13px; }
 .ws .ed-ladder-status { color:var(--ink);overflow-wrap:anywhere; }
+.ws .ed-ladder .note.loud { color:var(--ink);border-left:2px solid var(--ink);padding-left:8px;font-weight:500; }
 .ws .ed-ladder-row { display:grid;grid-template-columns:5.5em minmax(0,1fr);align-items:center;gap:8px;font-size:14px;color:var(--ink-2); }
 .ws .ed-ladder-row .seg { justify-self:stretch; }
 .ws .ed-ladder-row select { min-height:40px; }

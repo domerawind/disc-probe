@@ -46,6 +46,8 @@ const LADDER_WORDS={
     hint:'空间梯度按模型逐位置算出载波组合，不查色表。',
     fieldNote:'场分辨率越高越慢，一般 600 就够。',
     needsModel:'先加载梯度模型，才能生成配色。',
+    demoWarn:'演示模型的载波是占位数据，烧到盘上不会出现预测的颜色，只能用来确认接线；真实烧录要先导入实测标定模型。',
+    viewHint:'空间梯度的差别只有在多个视角下才看得见，单看一个角度和普通色彩盘差不多。',
     tooBig:'梯度模型文件不能超过 32 MiB。'},
   en:{method:'Colour method',fitted:'Photo table',ladder:'Spatial gradient',model:'Ladder model',
     none:'No ladder model loaded yet.',busy:'Loading the ladder model…',failed:'The ladder model could not be loaded',
@@ -55,6 +57,8 @@ const LADDER_WORDS={
     hint:'Spatial gradient asks the model for a carrier set at every position instead of a colour table.',
     fieldNote:'A higher field resolution is slower; 600 is usually enough.',
     needsModel:'Load a ladder model before generating colours.',
+    demoWarn:'The demo model carries placeholder carrier bytes: a disc burned with it cannot show the predicted colours. It only proves the wiring; a real burn needs a measured model.',
+    viewHint:'The gradient only shows as you change your angle of view; from one angle it looks like an ordinary colour disc.',
     tooBig:'A ladder model file must be 32 MiB or less.'}
 };
 
@@ -276,7 +280,10 @@ export class Editor {
     const s=this.s,l=this.pictureLayer(),info=this.ladderInfo,lw=this.ladderWords;
     if(s.media!=='dvd'||!l||l.locked)return;
     if(!info?.loaded){this.h.error(info?lw.needsModel:lw.busy);return;}
-    const assignments=s.assignments.filter(a=>!(a.layer===l.id&&a.colour));
+    // The solver only reads a ladder colour that is the layer's first fill, so drop every fill on
+    // this picture: a leftover material or pattern would otherwise hide the ladder and burn the
+    // ordinary picture instead.
+    const assignments=s.assignments.filter(a=>a.layer!==l.id);
     this.mutate(()=>{
       s.assignments=[...assignments,{id:crypto.randomUUID(),layer:l.id,
         colour:{method:'spatial-ladder',viewing:this.options.ladderView==='eye'?'eye':'rig',

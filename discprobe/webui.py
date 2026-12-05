@@ -1392,7 +1392,7 @@ class Backend:
 
     def compose_document(self, document: dict) -> dict:
         """Save the portable work and compose with the same pure core as the CLI."""
-        from .editor_ops import compose_file, validate, migrate
+        from .editor_ops import compose_file, validate, migrate, has_ladder
         try:
             document = validate(migrate(document))
             folder = self.root / "designs"
@@ -1410,6 +1410,13 @@ class Backend:
             ladder_target = target.with_suffix(".ladder.npz")
             if ladder_target.is_file():
                 result["ladder_file"] = ladder_target.relative_to(self.root).as_posix()
+            elif has_ladder(document):
+                # Never hand back a plain composition for a ladder work: the image job would then
+                # write the ordinary fitted picture and the disc would look like the old colour model.
+                raise ValueError(
+                    "this work asks for a spatial ladder colour but no ladder field was written; "
+                    "load the ladder model again and rebuild"
+                )
             return result
         except (ValueError, KeyError, TypeError) as exc:
             raise APIError(str(exc)) from exc

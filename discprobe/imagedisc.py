@@ -402,6 +402,13 @@ def _resolve_ladder(ladder_field, ladder_model):
         model = lm.load_dcs_json(p) if p.suffix.lower() == ".json" else lm.load_npz(p)
     else:
         raise ValueError("ladder_field requires ladder_model (LadderModel instance or path)")
+    solved_with = lf["meta"].get("model_signature")
+    if solved_with and model.signature and solved_with != model.signature:
+        raise ValueError(
+            "the ladder field was solved with model %s but %s was given; the colours on the disc "
+            "would not be the predicted ones. Solve the work again with that model, or point "
+            "--ladder-model at it." % (solved_with, model.signature)
+        )
     return lf, model
 
 

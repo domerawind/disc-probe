@@ -43,6 +43,9 @@ assert.match(html,/data-ed-choice="ladderView" data-value="eye" aria-pressed="fa
 assert.match(html,/data-ed="ladderField"/);
 assert.match(html,/data-ed="ladderStability"/);
 assert(html.includes('场分辨率')&&html.includes('稳定度')&&html.includes('观察方式'));
+// a demo model says plainly that it cannot burn the predicted colours, and that the gradient needs several angles
+assert(html.includes('只能用来确认接线'),'the demo model warns that it cannot burn real colour');
+assert(html.includes('多个视角'),'the panel says the gradient needs several viewing angles');
 assert(!html.includes('data-ed="directionArrow"'),'no direction arrow for a model fill');
 assert.doesNotMatch(html,/id="ed-colour-action-help"/,'a loaded model leaves nothing to fix');
 
@@ -68,7 +71,8 @@ ed.ladderInfo={loaded:true,name:'ladder-demo.npz',path:'designs/ladder-demo.npz'
 ed.options.fillKind='colour';ed.options.ladderView='eye';ed.options.ladderField=900;ed.options.ladderStability=.65;
 ed.s.assignments=[{id:'old',layer:1,material:'dark'}];
 ed.fill();
-assert.equal(ed.s.assignments.length,2,'the material fill stays, the picture gets one colour fill');
+// every earlier fill on the picture goes: the solver only reads a ladder colour that is the first fill
+assert.equal(ed.s.assignments.length,1,'the material fill is dropped so the ladder colour leads');
 const colour=ed.s.assignments.at(-1);
 assert.equal(colour.layer,1);
 assert.deepEqual(colour.colour,{method:'spatial-ladder',viewing:'eye',stability:.65,field_size:900});
@@ -77,7 +81,7 @@ assert.equal(Object.hasOwn(colour.colour,'model'),false,'the model is not copied
 // a second fill replaces the first instead of stacking
 ed.options.ladderView='rig';ed.options.ladderField=600;ed.options.ladderStability=.5;
 ed.fill();
-assert.equal(ed.s.assignments.length,2);
+assert.equal(ed.s.assignments.length,1);
 assert.equal(ed.s.assignments.at(-1).colour.viewing,'rig');
 assert.equal(ed.s.assignments.at(-1).colour.field_size,600);
 

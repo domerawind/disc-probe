@@ -188,6 +188,22 @@ def test_compose_document_writes_ladder_npz(tmp_path: Path, monkeypatch: pytest.
         monkeypatch.delenv("DISCPROBE_LADDER_MODEL", raising=False)
 
 
+def test_compose_document_refuses_a_ladder_colour_with_no_field(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A ladder colour on a hidden layer solves no field; the work must not fall back to a plain build."""
+    monkeypatch.delenv("DISCPROBE_LADDER_MODEL", raising=False)
+    backend = webui.Backend(root=tmp_path, drive_provider=lambda: [])
+    try:
+        backend.set_ladder_model({"synthetic": True})
+        doc = _make_ladder_doc(field_size=80, viewing="eye")
+        doc["layers"][0]["visible"] = False
+        with pytest.raises(webui.APIError, match="no ladder field was written"):
+            backend.compose_document(doc)
+        assert not list((tmp_path / "designs").glob("*.ladder.npz"))
+    finally:
+        backend.close()
+        monkeypatch.delenv("DISCPROBE_LADDER_MODEL", raising=False)
+
+
 def test_ladder_http_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("DISCPROBE_LADDER_MODEL", raising=False)
     backend = webui.Backend(root=tmp_path, drive_provider=lambda: [])
